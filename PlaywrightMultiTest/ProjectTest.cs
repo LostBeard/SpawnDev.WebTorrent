@@ -118,10 +118,21 @@ public class ProjectTest
             // click the button to start the process for this row (button will be disabled)
             await runButton.ClickAsync();
 
-            // wait for test to finish (button will become enabled again)
+            // Wait for THIS row to reach Done (its 'test-state-done' class, set only when the test's state is Done); a failed page query is
+            // "not done yet". The old wait polled the Run button for "enabled again", and right after ClickAsync the button is still enabled
+            // (Blazor has not re-rendered), so it returned on the first poll and the row was read BEFORE the test ran: no error class = Pass.
+            // Seven measured it in SpawnDev.RTC (2026-11-29): a browser test that only threw was reported Pass. Ported from SpawnDev.ILGPU.ML's runner.
             await page.WaitForConditionAsync(async () =>
             {
-                return await runButton.IsEnabledAsync();
+                try
+                {
+                    return await page.EvaluateAsync<bool>(
+                        "sel => { const el = document.querySelector(sel); return el != null && el.classList.contains('test-state-done'); }", rowSelector);
+                }
+                catch
+                {
+                    return false; // page busy / transient: keep waiting, never advance
+                }
             });
 
             // Stop capturing console
@@ -140,6 +151,9 @@ public class ProjectTest
 
             //  check for error  class
             var unsupported = await row.EvaluateAsync<bool>("el => el.classList.contains('test-unsupported')");
+
+            // A pass needs POSITIVE evidence: the row's test-success class (a dead page runtime, or a row read early, has no result class at all)
+            var succeeded = await row.EvaluateAsync<bool>("el => el.classList.contains('test-success')");
 
             // Log console errors/warnings to stderr for diagnostics
             if (consoleErrors.Count > 0 || consoleWarnings.Count > 0)
@@ -174,6 +188,12 @@ public class ProjectTest
                     stateMessage = "Failed";
                 }
                 throw new Exception(stateMessage);
+            }
+            else if (!succeeded)
+            {
+                Result = TestResult.Error;
+                var consoleHint = consoleErrors.Count > 0 ? $" Console: {consoleErrors[0]}" : "";
+                throw new Exception($"Test row reached Done with no result (not success, error or unsupported).{consoleHint}");
             }
             else
             {

@@ -239,6 +239,16 @@ namespace PlaywrightMultiTest
                         // This enables ShaderDebugService's debug folder persistence.
                         var userDataDir = Path.Combine(Path.GetTempPath(), "SpawnDev.WebTorrent.PlaywrightProfile");
                         Directory.CreateDirectory(userDataDir);
+                        // The profile's HTTP cache goes before every run: a stale entry boots dotnet.js and the assemblies of an OLD publish, so
+                        // the page runs old code while the run reports on new code (Seven, SpawnDev.RTC, 2026-11-29: an hours-old publish), and a
+                        // corrupt entry fails a boot file with net::ERR_CACHE_READ_FAILURE so no browser test runs at all (SpawnDev.GameUI,
+                        // 2026-11-26). A run publishes fresh files anyway; site storage (OPFS torrents, IndexedDB) is left alone.
+                        foreach (var cacheDir in new[] { "Cache", "Code Cache" })
+                        {
+                            var cachePath = Path.Combine(userDataDir, "Default", cacheDir);
+                            try { if (Directory.Exists(cachePath)) Directory.Delete(cachePath, true); }
+                            catch (Exception ex) { LogStatus($"Could not clear the profile's {cacheDir} ({ex.Message}); a stale or corrupt entry there can boot old code or stop the test page"); }
+                        }
                         LogStatus($"Launching Chromium (persistent profile: {userDataDir})...");
                         testableProject.BrowserContext = await testableProject.Playwright.Chromium.LaunchPersistentContextAsync(
                             userDataDir,

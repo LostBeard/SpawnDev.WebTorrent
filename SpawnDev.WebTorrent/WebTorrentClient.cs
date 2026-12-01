@@ -90,6 +90,37 @@ public class WebTorrentClient : IAsyncDisposable
     // ICE servers for WebRTC
     public string[] IceServers { get; set; } = SimplePeer.DefaultIceServers;
 
+    /// <summary>See <see cref="WebTorrentClientOptions.UseTrackerTurnCredentials"/>.</summary>
+    public bool UseTrackerTurnCredentials { get; set; }
+
+    /// <summary>See <see cref="WebTorrentClientOptions.IceTransportPolicy"/>.</summary>
+    public string? IceTransportPolicy { get; set; }
+
+    // WebSocket trackers whose issued TURN credentials go into every new RtcPeer (UseTrackerTurnCredentials).
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<WebSocketTracker, byte> _turnTrackers = new();
+
+    internal void RegisterTurnTrackers(IEnumerable<WebSocketTracker> trackers)
+    {
+        if (!UseTrackerTurnCredentials) return;
+        foreach (var t in trackers) _turnTrackers.TryAdd(t, 0);
+    }
+
+    /// <summary>
+    /// The ICE servers a new peer gets: <see cref="IceServers"/> (STUN urls) plus, with
+    /// <see cref="UseTrackerTurnCredentials"/>, the latest TURN credentials each WebSocket tracker issued to this client.
+    /// </summary>
+    public SpawnDev.RTC.RTCIceServerConfig[] GetIceServerConfigs()
+    {
+        var list = IceServers.Select(url => new SpawnDev.RTC.RTCIceServerConfig { Urls = new[] { url } }).ToList();
+        foreach (var t in _turnTrackers.Keys)
+        {
+            if (t.Destroyed) { _turnTrackers.TryRemove(t, out _); continue; }
+            if (t.TurnCredentials is { } c)
+                list.Add(new SpawnDev.RTC.RTCIceServerConfig { Urls = c.Urls.ToArray(), Username = c.Username, Credential = c.Credential });
+        }
+        return list.ToArray();
+    }
+
     // HTTP client for web seeds
     internal readonly HttpClient _http;
 
@@ -238,6 +269,8 @@ public class WebTorrentClient : IAsyncDisposable
         EnableLsd = opts.EnableLsd;
         EnableUtPex = opts.EnableUtPex;
         if (opts.IceServers != null) IceServers = opts.IceServers;
+        UseTrackerTurnCredentials = opts.UseTrackerTurnCredentials;
+        IceTransportPolicy = opts.IceTransportPolicy;
         if (opts.DefaultTrackers != null) DefaultTrackers = opts.DefaultTrackers;
         if (opts.DownloadLimit >= 0) DownloadRateLimiter.Rate = opts.DownloadLimit;
         // UploadLimit (explicit bytes/sec) wins over BandwidthPolicy when set
@@ -1073,6 +1106,8 @@ public class WebTorrentClient : IAsyncDisposable
             return PeerFactory(initiator);
 
         // RtcPeer is cross-platform via SpawnDev.RTC - works on both browser and desktop
+        if (UseTrackerTurnCredentials || IceTransportPolicy != null)
+            return new RtcPeer(initiator, GetIceServerConfigs(), IceTransportPolicy, trickle: false);
         return new RtcPeer(initiator, IceServers, trickle: false);
     }
 
@@ -1175,6 +1210,20 @@ public class WebTorrentClientOptions
     /// <summary>Upload speed limit in bytes/sec. -1 = unlimited.</summary>
     public long UploadLimit { get; set; } = -1;
     public string[]? IceServers { get; set; }
+    /// <summary>
+    /// Ask every WebSocket tracker for short-lived TURN credentials (SpawnDev.RTC tracker-issued credentials; hub.spawndev.com
+    /// issues them) and give them to every WebRTC peer this client creates, so two peers that cannot reach each other
+    /// directly (symmetric NATs) can relay through the tracker's TURN server. The credentials are minted for this client's
+    /// peer id and work only while it stays announced; they are re-requested before they expire. Off by default: relayed
+    /// torrent traffic costs the TURN server's bandwidth, and a tracker that does not issue credentials only produces a warning.
+    /// </summary>
+    public bool UseTrackerTurnCredentials { get; set; }
+    /// <summary>
+    /// ICE transport policy for this client's WebRTC peers: null or "all" (default), or "relay" to use relay (TURN)
+    /// candidates only. "relay" is a test and diagnostic switch (proves a path through TURN); with no TURN server it
+    /// gathers no candidates and nothing connects.
+    /// </summary>
+    public string? IceTransportPolicy { get; set; }
     /// <summary>Default WSS trackers merged into every torrent for peer discovery. Set to empty array to disable.</summary>
     public string[]? DefaultTrackers { get; set; }
     /// <summary>

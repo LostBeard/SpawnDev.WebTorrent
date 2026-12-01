@@ -1018,8 +1018,10 @@ public partial class Torrent : IAsyncDisposable
         _discovery = new Discovery(
             infoHashBytes, _client.PeerIdBuffer, AnnounceUrls,
             (initiator) => { PeersAttempted++; return _client.CreatePeer(initiator); },
-            _http!
+            _http!,
+            requestTurnCredentials: _client.UseTrackerTurnCredentials
         );
+        _client.RegisterTurnTrackers(_discovery.WebSocketTrackers);
 
         _discovery.OnWebRtcPeer += AddPeer;
         _discovery.OnTcpPeer += ConnectTcpPeer;

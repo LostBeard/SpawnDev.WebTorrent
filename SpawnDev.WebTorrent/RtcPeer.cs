@@ -12,7 +12,8 @@ public class RtcPeer : SimplePeer
 {
     private IRTCPeerConnection? _pc;
     private IRTCDataChannel? _dc;
-    private readonly string[] _iceServers;
+    private readonly RTCIceServerConfig[] _iceServers;
+    private readonly string? _iceTransportPolicy;
     private TaskCompletionSource<bool>? _openTcs;
     private bool _dcEverOpen;
 
@@ -81,14 +82,27 @@ public class RtcPeer : SimplePeer
     public RtcPeer(bool initiator, string[]? iceServers = null, bool trickle = false)
         : base(initiator, trickle: trickle)
     {
-        _iceServers = iceServers ?? DefaultIceServers;
+        _iceServers = (iceServers ?? DefaultIceServers).Select(url => new RTCIceServerConfig { Urls = new[] { url } }).ToArray();
+    }
+
+    /// <summary>
+    /// A peer with full ICE server entries, so TURN servers can carry their username and credential (for example the
+    /// short-lived credentials a tracker issues, <see cref="WebSocketTracker.RequestTurnCredentialsAsync"/>).
+    /// <paramref name="iceTransportPolicy"/> is "all" (default when null) or "relay" (gather relay candidates only).
+    /// </summary>
+    public RtcPeer(bool initiator, RTCIceServerConfig[] iceServers, string? iceTransportPolicy = null, bool trickle = false)
+        : base(initiator, trickle: trickle)
+    {
+        _iceServers = iceServers ?? throw new ArgumentNullException(nameof(iceServers));
+        _iceTransportPolicy = iceTransportPolicy;
     }
 
     public override async Task InitAsync()
     {
         var config = new RTCPeerConnectionConfig
         {
-            IceServers = _iceServers.Select(url => new RTCIceServerConfig { Urls = new[] { url } }).ToArray(),
+            IceServers = _iceServers,
+            IceTransportPolicy = _iceTransportPolicy,
         };
 
         _pc = RTCPeerConnectionFactory.Create(config);

@@ -112,6 +112,28 @@ public class WebSocketTracker : IAsyncDisposable
     public Task<TrackerTurnCredentials> RequestTurnCredentialsAsync(bool keepFresh = false, TimeSpan? timeout = null, CancellationToken ct = default)
         => _signal.RequestTurnCredentialsAsync(keepFresh, timeout, ct);
 
+    private int _turnRequested;
+
+    /// <summary>
+    /// Requests kept-fresh TURN credentials once for this (shared) tracker connection; later calls return at once. A
+    /// refusal (the tracker does not issue them, or the peer is not announced yet) is reported through
+    /// <see cref="OnWarning"/> and allows a later call to try again. Used by <see cref="Discovery"/> when
+    /// <see cref="WebTorrentClientOptions.UseTrackerTurnCredentials"/> is on.
+    /// </summary>
+    internal async Task EnsureTurnCredentialsAsync()
+    {
+        if (TurnCredentials != null || Interlocked.Exchange(ref _turnRequested, 1) == 1) return;
+        try
+        {
+            await RequestTurnCredentialsAsync(keepFresh: true).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Exchange(ref _turnRequested, 0);
+            OnWarning?.Invoke($"No TURN credentials from {AnnounceUrl}: {ex.Message}");
+        }
+    }
+
     // ========================
     // CONSTRUCTOR
     // ========================

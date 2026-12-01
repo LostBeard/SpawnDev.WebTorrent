@@ -19,6 +19,11 @@ public class Discovery : IAsyncDisposable
     private readonly List<UdpTrackerClient> _udpTrackers = new();
     private readonly Func<bool, SimplePeer> _createPeerFunc;
     private readonly HttpClient _http;
+    private readonly bool _requestTurnCredentials;
+
+    /// <summary>The WebSocket (WebRTC signaling) trackers this torrent announces to. Shared connections: the same
+    /// instance serves every torrent of the client that uses that tracker URL.</summary>
+    public IReadOnlyList<WebSocketTracker> WebSocketTrackers => _wsTrackers;
 
     /// <summary>Port advertised on the most recent explicit announce. The
     /// tracker-scheduled re-announce callbacks read this so the BEP 3
@@ -42,9 +47,13 @@ public class Discovery : IAsyncDisposable
     // CONSTRUCTOR
     // ========================
 
+    /// <param name="requestTurnCredentials">Ask each WebSocket tracker for TURN credentials (kept fresh) so the peers
+    /// this client creates can relay through the tracker's TURN server. See
+    /// <see cref="WebTorrentClientOptions.UseTrackerTurnCredentials"/>.</param>
     public Discovery(byte[] infoHash, byte[] peerId, string[] announceUrls,
-                     Func<bool, SimplePeer> createPeerFunc, HttpClient http)
+                     Func<bool, SimplePeer> createPeerFunc, HttpClient http, bool requestTurnCredentials = false)
     {
+        _requestTurnCredentials = requestTurnCredentials;
         InfoHash = infoHash;
         InfoHashHex = Convert.ToHexString(infoHash).ToLowerInvariant();
         PeerId = peerId;
@@ -70,7 +79,7 @@ public class Discovery : IAsyncDisposable
                 Action announceHandler = () =>
                 {
                     if (Destroyed) return;
-                    _ = tracker.AnnounceAsync(infoHash, new AnnounceOptions { Port = _lastAdvertisedPort }, peerId);
+                    _ = AnnounceWebSocketAsync(tracker, new AnnounceOptions { Port = _lastAdvertisedPort });
                     OnTrackerAnnounce?.Invoke();
                 };
                 tracker.OnAnnounce += announceHandler;
@@ -123,7 +132,7 @@ public class Discovery : IAsyncDisposable
 
         var tasks = new List<Task>();
         foreach (var t in _wsTrackers)
-            tasks.Add(AnnounceWithIsolation(() => t.AnnounceAsync(InfoHash, opts, PeerId), $"ws:{t.AnnounceUrl}"));
+            tasks.Add(AnnounceWithIsolation(() => AnnounceWebSocketAsync(t, opts), $"ws:{t.AnnounceUrl}"));
         foreach (var t in _httpTrackers)
             tasks.Add(AnnounceWithIsolation(() => t.AnnounceAsync(opts), $"http:{t.AnnounceUrl}"));
         foreach (var t in _udpTrackers)
@@ -173,6 +182,31 @@ public class Discovery : IAsyncDisposable
     // ========================
     // DISPOSE
     // ========================
+
+    /// <summary>
+    /// Announce to one WebSocket tracker. With TURN credentials requested and none held yet, the peer first registers with
+    /// an announce that carries no offers (numwant 0), then asks for credentials, then announces for real: the offers in
+    /// an announce are WebRTC peers created on the spot, and a tracker issues credentials only to an announced peer, so
+    /// without this order the first offers of every session would go out with no TURN server.
+    /// </summary>
+    private async Task AnnounceWebSocketAsync(WebSocketTracker t, AnnounceOptions opts)
+    {
+        if (_requestTurnCredentials && t.TurnCredentials == null)
+        {
+            await t.AnnounceAsync(InfoHash, new AnnounceOptions
+            {
+                Uploaded = opts.Uploaded, Downloaded = opts.Downloaded, Left = opts.Left, Event = opts.Event, Port = opts.Port, Numwant = 0,
+            }, PeerId).ConfigureAwait(false);
+            await t.EnsureTurnCredentialsAsync().ConfigureAwait(false);
+            // The registering announce already carried the event ("started"); the real one is a regular announce.
+            opts = new AnnounceOptions
+            {
+                Uploaded = opts.Uploaded, Downloaded = opts.Downloaded, Left = opts.Left, Port = opts.Port, Numwant = opts.Numwant,
+                Event = opts.Event == "started" ? null : opts.Event,
+            };
+        }
+        await t.AnnounceAsync(InfoHash, opts, PeerId).ConfigureAwait(false);
+    }
 
     public async ValueTask DisposeAsync()
     {

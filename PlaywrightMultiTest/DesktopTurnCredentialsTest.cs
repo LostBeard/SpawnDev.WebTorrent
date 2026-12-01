@@ -188,6 +188,80 @@ public class DesktopTurnCredentialsTest
         }
     }
 
+    /// <summary>
+    /// A full torrent download between two WebTorrentClients whose WebRTC peers may use RELAY candidates only, through a
+    /// real tracker-gated TURN server, with credentials the tracker issued (<see cref="WebTorrentClientOptions.UseTrackerTurnCredentials"/>).
+    /// No web seeds, no DHT/LSD, no STUN: the only path between the two clients is the TURN relay.
+    /// </summary>
+    [Test, CancelAfter(90000)]
+    public async Task WebTorrentClient_UseTrackerTurnCredentials_RelayOnlyDownloadCompletes()
+    {
+        var turnPort = FreeUdpPort();
+        var turnUrl = $"turn:127.0.0.1:{turnPort}?transport=udp";
+        await using var fixture = await LocalTrackerFixture.StartAsync(new TrackerServerOptions
+        {
+            TurnCredentials = EphemeralTurnCredentials.Issuer(Secret, new[] { turnUrl }, TimeSpan.FromMinutes(10)),
+            // No re-announce inside the test: the FIRST offers must already carry the TURN credentials. (With the
+            // credentials fetched only after the first offers went out, a re-announce rescued the download after ~40 s.)
+            AnnounceIntervalSeconds = 600,
+        });
+        using var turn = new SIPSorcery.Net.TurnServer(new SIPSorcery.Net.TurnServerConfig
+        {
+            ListenAddress = System.Net.IPAddress.Loopback, Port = turnPort, EnableUdp = true, EnableTcp = false,
+            RelayAddress = System.Net.IPAddress.Loopback, Realm = Realm,
+            ResolveHmacKey = EphemeralTurnCredentials.TrackerGatedResolver(Secret, Realm, fixture.Tracker),
+        });
+        turn.Start();
+
+        WebTorrentClientOptions RelayOnly() => new()
+        {
+            UseTrackerTurnCredentials = true,
+            IceTransportPolicy = "relay",
+            IceServers = Array.Empty<string>(),
+            DefaultTrackers = Array.Empty<string>(),
+            EnableDht = false,
+            EnableLsd = false,
+        };
+
+        var payload = new byte[131072];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 13 + 5) & 0xFF);
+        var expected = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload));
+
+        await using var seeder = new WebTorrentClient(RelayOnly());
+        await using var downloader = new WebTorrentClient(RelayOnly());
+        try
+        {
+            var seed = await seeder.SeedAsync("turn-relay-dl.bin", payload,
+                new TorrentCreatorOptions { PieceLength = 16384, Trackers = new[] { fixture.WsAnnounceUrl } });
+            var dl = downloader.Add(seed.ComputedMagnetUri, new AddTorrentOptions { DisableWebSeeds = true });
+
+            var deadline = DateTime.UtcNow.AddSeconds(60);
+            while (!dl.Done && DateTime.UtcNow < deadline) await Task.Delay(250);
+            var peerIce = downloader.GetIceServerConfigs();
+            Console.WriteLine($"downloader ICE servers: {string.Join(" | ", peerIce.Select(s => string.Join(",", s.Urls) + (s.Username != null ? " (with credentials)" : "")))}");
+            Assert.That(peerIce.Any(s => s.Urls.Contains(turnUrl) && s.Username != null), Is.True,
+                "the downloader's peers must carry the tracker-issued TURN credentials");
+            Assert.That(dl.Done, Is.True,
+                $"relay-only download did not complete in 60 s: progress={dl.Progress:P1}, downloaded={dl.Downloaded}/{payload.Length}, " +
+                $"dlPeers={dl.PeerCount}, seedPeers={seed.PeerCount}, hasMeta={dl.HasMetadata}");
+
+            var file = dl.Files!.First();
+            var actual = await file.ReadAsync(0, (int)file.Length);
+            Assert.That(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(actual)), Is.EqualTo(expected),
+                "the bytes downloaded through the relay must match the seed");
+        }
+        finally
+        {
+            turn.Stop();
+        }
+    }
+
+    private static int FreeUdpPort()
+    {
+        using var probe = new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
+        return ((System.Net.IPEndPoint)probe.Client.LocalEndPoint!).Port;
+    }
+
     [Test, CancelAfter(30000)]
     public async Task WebSocketTracker_TurnCredentials_RefusedWhenTrackerDoesNotIssue()
     {

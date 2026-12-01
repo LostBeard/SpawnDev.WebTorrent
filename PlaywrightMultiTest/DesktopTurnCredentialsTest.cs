@@ -96,6 +96,98 @@ public class DesktopTurnCredentialsTest
         }
     }
 
+    /// <summary>
+    /// LIVE: hub.spawndev.com end to end. Two peers, each on its own announce socket with its own peer id, get credentials from
+    /// the hub's tracker and connect a data channel with ICE limited to RELAY candidates, so the only possible path is through
+    /// the hub's tracker-gated TURN server (turn:hub.spawndev.com:3478). Proves the deployed hub issues credentials that its
+    /// own TURN server accepts, for udp, from a real client.
+    /// </summary>
+    [Test, CancelAfter(90000), Category("LiveHub")]
+    public async Task Hub_Live_TrackerIssuedCredentials_RelayOnlyDataChannelConnects()
+    {
+        const string hub = "wss://hub.spawndev.com:44365/announce";
+        var room = new byte[20];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(room);
+
+        async Task<(WebSocketTracker Tracker, TrackerTurnCredentials Creds)> JoinAsync()
+        {
+            var peerId = new byte[20];
+            System.Security.Cryptography.RandomNumberGenerator.Fill(peerId);
+            var t = WebSocketTracker.GetOrCreate(hub, peerId, _ => throw new InvalidOperationException("this test creates no tracker peers"));
+            await WaitConnectedAsync(t);
+            await t.AnnounceAsync(room, new AnnounceOptions { Numwant = 0, Left = 0, Event = "started" });
+            var c = await t.RequestTurnCredentialsAsync();
+            Console.WriteLine($"hub issued: username={c.Username} ttl={c.TtlSeconds} urls={string.Join(" ", c.Urls)}");
+            Assert.That(c.Username, Does.EndWith(":" + Convert.ToHexString(peerId).ToLowerInvariant()));
+            return (t, c);
+        }
+
+        static SpawnDev.RTC.IRTCPeerConnection RelayOnly(TrackerTurnCredentials c) => SpawnDev.RTC.RTCPeerConnectionFactory.Create(
+            new SpawnDev.RTC.RTCPeerConnectionConfig
+            {
+                // udp only: the desktop TURN client relays over udp; tcp TURN is exercised by browsers.
+                IceServers = new[] { new SpawnDev.RTC.RTCIceServerConfig
+                {
+                    Urls = c.Urls.Where(u => u.EndsWith("transport=udp")).ToArray(),
+                    Username = c.Username, Credential = c.Credential,
+                } },
+                IceTransportPolicy = "relay",
+            });
+
+        var (t1, c1) = await JoinAsync();
+        var (t2, c2) = await JoinAsync();
+        var pc1 = RelayOnly(c1);
+        var pc2 = RelayOnly(c2);
+        try
+        {
+            var candidates = new System.Collections.Concurrent.ConcurrentBag<string>();
+            pc1.OnIceCandidate += c => { if (c != null) { candidates.Add("1 " + c.Candidate); _ = pc2.AddIceCandidate(c); } };
+            pc2.OnIceCandidate += c => { if (c != null) { candidates.Add("2 " + c.Candidate); _ = pc1.AddIceCandidate(c); } };
+            var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pc2.OnDataChannel += ch => ch.OnStringMessage += m => received.TrySetResult(m);
+            var dc1 = pc1.CreateDataChannel("turn-live");
+            var dc1Open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            dc1.OnOpen += () => dc1Open.TrySetResult();
+
+            var offer = await pc1.CreateOffer();
+            await pc1.SetLocalDescription(offer);
+            await pc2.SetRemoteDescription(offer);
+            var answer = await pc2.CreateAnswer();
+            await pc2.SetLocalDescription(answer);
+            await pc1.SetRemoteDescription(answer);
+            if (dc1.ReadyState == "open") dc1Open.TrySetResult();
+
+            var opened = await Task.WhenAny(dc1Open.Task, Task.Delay(45000)) == dc1Open.Task;
+            foreach (var c in candidates) Console.WriteLine($"candidate {c}");
+            string Diag(SpawnDev.RTC.IRTCPeerConnection pc) => (pc as SpawnDev.RTC.Desktop.DesktopRTCPeerConnection)?.GetIceDiagnostics() ?? "(no diagnostics)";
+            if (!opened)
+            {
+                Console.WriteLine($"pc1 ICE: {Diag(pc1)}");
+                Console.WriteLine($"pc2 ICE: {Diag(pc2)}");
+            }
+            // Allocation first: both peers' hub-issued credentials were accepted by the hub's tracker-gated TURN server.
+            Assert.That(candidates.All(c => c.Contains(" typ relay")), Is.True, "only relay candidates may be gathered");
+            Assert.That(candidates.Any(c => c.StartsWith("1 ")) && candidates.Any(c => c.StartsWith("2 ")), Is.True,
+                "both peers must have allocated a relay on the hub with the credentials its tracker issued");
+            // Then relay <-> relay on the same hub. On RTC 2.5.6 this failed (32 checks sent, none received): the hub's
+            // router does not hairpin UDP and the TURN server sent data for its own allocation to its public address.
+            // RTC 2.5.8 / SIPSorcery 10.0.17 delivers to its own allocations internally; passes since (678 ms).
+            Assert.That(opened, Is.True, "a relay-only data channel through the hub's TURN server did not open within 45 s");
+
+            const string text = "relayed through hub.spawndev.com TURN";
+            dc1.Send(text);
+            var got = await Task.WhenAny(received.Task, Task.Delay(10000)) == received.Task ? await received.Task : null;
+            Assert.That(got, Is.EqualTo(text), "the message did not arrive over the relayed channel");
+        }
+        finally
+        {
+            pc1.Dispose();
+            pc2.Dispose();
+            await t1.DisposeAsync();
+            await t2.DisposeAsync();
+        }
+    }
+
     [Test, CancelAfter(30000)]
     public async Task WebSocketTracker_TurnCredentials_RefusedWhenTrackerDoesNotIssue()
     {
@@ -110,7 +202,8 @@ public class DesktopTurnCredentialsTest
             _ => throw new InvalidOperationException("this test creates no peers"));
         try
         {
-            await WaitConnectedAsync(tracker);
+            // Deliberately NO wait for the socket: announce then ask on a brand-new tracker connection must reach the
+            // tracker (SpawnDev.RTC 2.5.7+). On 2.5.6 the request threw "The tracker socket is not connected." locally.
             await tracker.AnnounceAsync(infoHash, new AnnounceOptions { Numwant = 0, Left = 0, Event = "started" });
             var refused = Assert.ThrowsAsync<InvalidOperationException>(async () => await tracker.RequestTurnCredentialsAsync());
             Console.WriteLine($"No issuer: {refused!.Message}");

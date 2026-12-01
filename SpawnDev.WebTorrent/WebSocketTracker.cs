@@ -69,7 +69,7 @@ public class WebSocketTracker : IAsyncDisposable
     public bool Reconnecting => _signal.Reconnecting;
     public int Retries => _signal.Retries;
     /// <summary>True while the tracker WebSocket is open. The socket connects asynchronously after
-    /// <see cref="GetOrCreate"/>; announces made before that are queued, other requests are not.</summary>
+    /// <see cref="GetOrCreate"/>; announces and credentials requests made before that wait for it.</summary>
     public bool Connected => _signal.IsConnected;
 
     private readonly TrackerSignalingClient _signal;

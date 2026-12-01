@@ -10,7 +10,7 @@
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<Version>4.2.12</Version>
-		<PackageReleaseNotes>v4.2.12 - Tracker-issued TURN credentials: WebSocketTracker.RequestTurnCredentialsAsync / OnTurnCredentials / TurnCredentials (SpawnDev.RTC 2.5.9) ask the tracker for short-lived TURN credentials over the peer's own announce socket; hub.spawndev.com issues them, valid only while the peer stays announced. WebSocketTracker.Connected. WebTorrentClientOptions.UseTrackerTurnCredentials (off by default) lets WebTorrent's own peers relay through the tracker's TURN; IceTransportPolicy; OnPeerCreated. Dependencies: SpawnDev.RTC 2.2.4 -> 2.5.9, SpawnDev.SpawnJS 2.1.17 -> 3.0.12, SpawnDev.SpawnJS.Cryptography 2.0.2 -> 2.2.1, SpawnDev.AsyncFileSystem 2.2.0 -> 2.3.0. See CHANGELOG.</PackageReleaseNotes>
+		<PackageReleaseNotes>v4.2.12 - Tracker-issued TURN credentials: WebSocketTracker.RequestTurnCredentialsAsync / OnTurnCredentials / TurnCredentials (SpawnDev.RTC 2.5.10) ask the tracker for short-lived TURN credentials over the peer's own announce socket; hub.spawndev.com issues them, valid only while the peer stays announced. WebSocketTracker.Connected. WebTorrentClientOptions.UseTrackerTurnCredentials (off by default) lets WebTorrent's own peers relay through the tracker's TURN; IceTransportPolicy; OnPeerCreated. Dependencies: SpawnDev.RTC 2.2.4 -> 2.5.10, SpawnDev.SpawnJS 2.1.17 -> 3.0.12, SpawnDev.SpawnJS.Cryptography 2.0.2 -> 2.2.1, SpawnDev.AsyncFileSystem 2.2.0 -> 2.3.0. See CHANGELOG.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

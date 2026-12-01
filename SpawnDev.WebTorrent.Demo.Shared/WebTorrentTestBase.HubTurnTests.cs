@@ -1,0 +1,106 @@
+using SpawnDev.RTC;
+using SpawnDev.RTC.Signaling;
+using SpawnDev.UnitTesting;
+
+namespace SpawnDev.WebTorrent.Demo.Shared;
+
+/// <summary>
+/// LIVE: hub.spawndev.com's tracker-issued TURN credentials, used by the runtime under test. On the BROWSER lane this is
+/// the only test where a real browser TURN client (Chrome's) allocates, creates permissions and relays through
+/// SpawnDev.RTC's TurnServer: a local test TURN server listens on loopback, and Chrome sends TURN from a socket bound to
+/// the LAN interface, so it cannot reach one ("701 TURN allocate request timed out"). The hub is the real path, and the
+/// one SpawnGen's browsers use. The desktop lane runs the same flow through SIPSorcery's TURN client.
+/// </summary>
+public abstract partial class WebTorrentTestBase
+{
+    private const string LiveHubAnnounceUrl = "wss://hub.spawndev.com:44365/announce";
+
+    /// <summary>
+    /// Two peer connections in this runtime, each on its own announce socket with its own peer id, get TURN credentials
+    /// from the hub and open a data channel with ICE limited to RELAY candidates: the only possible path is through the
+    /// hub's TURN server (relay to relay on the same server, which needs RTC 2.5.8+ on the hub). A message must cross.
+    /// </summary>
+    [TestMethod(Timeout = 120000)]
+    public async Task HubTurn_TrackerIssuedCredentials_RelayOnlyDataChannel()
+    {
+        var room = new byte[20];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(room);
+        var trackers = new List<WebSocketTracker>();
+        var pcs = new List<IRTCPeerConnection>();
+        try
+        {
+            async Task<TrackerTurnCredentials> JoinAsync()
+            {
+                var peerId = new byte[20];
+                System.Security.Cryptography.RandomNumberGenerator.Fill(peerId);
+                var t = WebSocketTracker.GetOrCreate(LiveHubAnnounceUrl, peerId,
+                    _ => throw new InvalidOperationException("this test creates no tracker peers"));
+                trackers.Add(t);
+                await t.AnnounceAsync(room, new AnnounceOptions { Numwant = 0, Left = 0, Event = "started" });
+                TrackerTurnCredentials creds;
+                try { creds = await t.RequestTurnCredentialsAsync(); }
+                catch (TimeoutException ex) { throw new UnsupportedTestException($"hub tracker unreachable ({ex.Message}) - needs internet"); }
+                Console.WriteLine($"hub issued: username={creds.Username} ttl={creds.TtlSeconds} urls={string.Join(" ", creds.Urls)}");
+                if (!creds.Username.EndsWith(":" + Convert.ToHexString(peerId).ToLowerInvariant()))
+                    throw new Exception($"the username must end with this peer's hex id: {creds.Username}");
+                return creds;
+            }
+
+            IRTCPeerConnection RelayOnly(TrackerTurnCredentials c)
+            {
+                var pc = RTCPeerConnectionFactory.Create(new RTCPeerConnectionConfig
+                {
+                    // Both transports: the browser may use either; desktop's TURN client uses udp.
+                    IceServers = new[] { new RTCIceServerConfig { Urls = c.Urls.ToArray(), Username = c.Username, Credential = c.Credential } },
+                    IceTransportPolicy = "relay",
+                });
+                pcs.Add(pc);
+                return pc;
+            }
+
+            var c1 = await JoinAsync();
+            var c2 = await JoinAsync();
+            var pc1 = RelayOnly(c1);
+            var pc2 = RelayOnly(c2);
+
+            var candidates = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            pc1.OnIceCandidate += c => { if (c != null && !string.IsNullOrEmpty(c.Candidate)) { candidates.Enqueue("1 " + c.Candidate); _ = pc2.AddIceCandidate(c); } };
+            pc2.OnIceCandidate += c => { if (c != null && !string.IsNullOrEmpty(c.Candidate)) { candidates.Enqueue("2 " + c.Candidate); _ = pc1.AddIceCandidate(c); } };
+            var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            pc2.OnDataChannel += ch => ch.OnStringMessage += m => received.TrySetResult(m);
+            var dc1 = pc1.CreateDataChannel("hub-turn");
+            var dc1Open = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            dc1.OnOpen += () => dc1Open.TrySetResult();
+
+            var offer = await pc1.CreateOffer();
+            await pc1.SetLocalDescription(offer);
+            await pc2.SetRemoteDescription(offer);
+            var answer = await pc2.CreateAnswer();
+            await pc2.SetLocalDescription(answer);
+            await pc1.SetRemoteDescription(answer);
+            if (dc1.ReadyState == "open") dc1Open.TrySetResult();
+
+            var opened = await Task.WhenAny(dc1Open.Task, Task.Delay(60000)) == dc1Open.Task;
+            foreach (var c in candidates) Console.WriteLine($"candidate {c}");
+
+            // 1. Allocation: the runtime's TURN client was accepted by the hub's tracker-gated TURN server.
+            if (!candidates.Any(c => c.StartsWith("1 ") && c.Contains(" typ relay")) || !candidates.Any(c => c.StartsWith("2 ") && c.Contains(" typ relay")))
+                throw new Exception($"both peers must gather a relay candidate from the hub (got: {string.Join(" | ", candidates)})");
+            if (candidates.Any(c => !c.Contains(" typ relay")))
+                throw new Exception("relay-only ICE gathered a non-relay candidate");
+            // 2. Relay to relay through the hub.
+            if (!opened)
+                throw new Exception($"a relay-only data channel through the hub's TURN server did not open within 60 s (pc1 {pc1.ConnectionState}, pc2 {pc2.ConnectionState})");
+            const string text = "relayed through hub.spawndev.com TURN";
+            dc1.Send(text);
+            var got = await Task.WhenAny(received.Task, Task.Delay(15000)) == received.Task ? await received.Task : null;
+            if (got != text) throw new Exception($"the message did not arrive over the relayed channel (got '{got}')");
+            Console.WriteLine($"relay-only data channel through the hub: OK on {(OperatingSystem.IsBrowser() ? "browser" : "desktop")}");
+        }
+        finally
+        {
+            foreach (var pc in pcs) pc.Dispose();
+            foreach (var t in trackers) await t.DisposeAsync();
+        }
+    }
+}

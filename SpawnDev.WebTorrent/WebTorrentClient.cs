@@ -106,6 +106,26 @@ public class WebTorrentClient : IAsyncDisposable
     }
 
     /// <summary>
+    /// <see cref="GetIceServerConfigs"/> after any TURN credentials request still in flight has finished (at most 10 s),
+    /// so a peer created while the credentials are on their way still gets them.
+    /// </summary>
+    public async Task<SpawnDev.RTC.RTCIceServerConfig[]> GetIceServerConfigsAsync()
+    {
+        var pending = _turnTrackers.Keys.Where(t => t.TurnCredentials == null).Select(t => t.TurnCredentialsRequest)
+            .Where(r => r is { IsCompleted: false }).Cast<Task>().ToArray();
+        if (pending.Length > 0)
+        {
+            try { await Task.WhenAny(Task.WhenAll(pending), Task.Delay(10_000)).ConfigureAwait(false); }
+            catch { /* a refusal is reported by the tracker; build what we have */ }
+        }
+        return GetIceServerConfigs();
+    }
+
+    /// <summary>Raised for every peer <see cref="CreatePeer"/> makes, before it initializes. For instrumentation (for
+    /// example reaching an <see cref="RtcPeer.PeerConnection"/> once it exists).</summary>
+    public event Action<SimplePeer>? OnPeerCreated;
+
+    /// <summary>
     /// The ICE servers a new peer gets: <see cref="IceServers"/> (STUN urls) plus, with
     /// <see cref="UseTrackerTurnCredentials"/>, the latest TURN credentials each WebSocket tracker issued to this client.
     /// </summary>
@@ -1102,13 +1122,21 @@ public class WebTorrentClient : IAsyncDisposable
     /// <summary>Create a SimplePeer instance for use by trackers.</summary>
     public SimplePeer CreatePeer(bool initiator)
     {
+        SimplePeer peer;
         if (PeerFactory != null)
-            return PeerFactory(initiator);
-
-        // RtcPeer is cross-platform via SpawnDev.RTC - works on both browser and desktop
-        if (UseTrackerTurnCredentials || IceTransportPolicy != null)
-            return new RtcPeer(initiator, GetIceServerConfigs(), IceTransportPolicy, trickle: false);
-        return new RtcPeer(initiator, IceServers, trickle: false);
+            peer = PeerFactory(initiator);
+        // RtcPeer is cross-platform via SpawnDev.RTC - works on both browser and desktop.
+        // With tracker TURN credentials, the ICE servers are resolved when the peer initializes, after any credentials
+        // request in flight: a tracker can hand this client an offer (and create a responder here) between the
+        // registering announce and the credentials answer.
+        else if (UseTrackerTurnCredentials)
+            peer = new RtcPeer(initiator, GetIceServerConfigsAsync, IceTransportPolicy, trickle: false);
+        else if (IceTransportPolicy != null)
+            peer = new RtcPeer(initiator, GetIceServerConfigs(), IceTransportPolicy, trickle: false);
+        else
+            peer = new RtcPeer(initiator, IceServers, trickle: false);
+        OnPeerCreated?.Invoke(peer);
+        return peer;
     }
 
     // ========================

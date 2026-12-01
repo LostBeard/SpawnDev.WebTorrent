@@ -229,6 +229,9 @@ public class DesktopTurnCredentialsTest
 
         await using var seeder = new WebTorrentClient(RelayOnly());
         await using var downloader = new WebTorrentClient(RelayOnly());
+        var created = new System.Collections.Concurrent.ConcurrentBag<(string Who, RtcPeer Peer)>();
+        seeder.OnPeerCreated += p => { if (p is RtcPeer r) created.Add(("seeder", r)); };
+        downloader.OnPeerCreated += p => { if (p is RtcPeer r) created.Add(("downloader", r)); };
         try
         {
             var seed = await seeder.SeedAsync("turn-relay-dl.bin", payload,
@@ -249,6 +252,20 @@ public class DesktopTurnCredentialsTest
             var actual = await file.ReadAsync(0, (int)file.Length);
             Assert.That(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(actual)), Is.EqualTo(expected),
                 "the bytes downloaded through the relay must match the seed");
+
+            // EVERY peer either client created must have gone out with the TURN credentials. In relay-only mode a peer
+            // created without them has no candidates at all: its offer or answer is wasted, and the download only
+            // survives because other peers carry relays. (Found 2026-12-01: one client's first 10 offers and one answer
+            // had none - a concurrent announce returned before the credentials arrived, and an offer could create a
+            // responder between the registering announce and the credentials answer.)
+            var described = created.Select(c => (c.Who, Sdp: c.Peer.PeerConnection?.LocalDescription?.Sdp))
+                .Where(c => !string.IsNullOrEmpty(c.Sdp)).ToList();
+            var withoutRelay = described.Where(c => !c.Sdp!.Contains(" typ relay")).Select(c => c.Who).ToList();
+            Console.WriteLine($"peers created: {created.Count}, with a local description: {described.Count}, without a relay candidate: {withoutRelay.Count}");
+            Assert.That(described.Count(c => c.Who == "seeder"), Is.GreaterThan(0), "no seeder peer was observed");
+            Assert.That(described.Count(c => c.Who == "downloader"), Is.GreaterThan(0), "no downloader peer was observed");
+            Assert.That(withoutRelay, Is.Empty,
+                $"{withoutRelay.Count} peer(s) went out without the TURN credentials ({string.Join(", ", withoutRelay.GroupBy(w => w).Select(g => g.Key + " x" + g.Count()))})");
         }
         finally
         {

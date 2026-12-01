@@ -112,27 +112,34 @@ public class WebSocketTracker : IAsyncDisposable
     public Task<TrackerTurnCredentials> RequestTurnCredentialsAsync(bool keepFresh = false, TimeSpan? timeout = null, CancellationToken ct = default)
         => _signal.RequestTurnCredentialsAsync(keepFresh, timeout, ct);
 
-    private int _turnRequested;
+    private readonly object _turnLock = new();
+    private Task<TrackerTurnCredentials>? _turnInFlight;
 
     /// <summary>
-    /// Requests kept-fresh TURN credentials once for this (shared) tracker connection; later calls return at once. A
-    /// refusal (the tracker does not issue them, or the peer is not announced yet) is reported through
-    /// <see cref="OnWarning"/> and allows a later call to try again. Used by <see cref="Discovery"/> when
+    /// Requests kept-fresh TURN credentials once for this (shared) tracker connection. Concurrent and later callers await
+    /// the SAME request (a caller that returned early would create peers before the credentials arrived). A refusal (the
+    /// tracker does not issue them, or the peer is not announced yet) is reported through <see cref="OnWarning"/> and lets
+    /// a later call try again. Used by <see cref="Discovery"/> when
     /// <see cref="WebTorrentClientOptions.UseTrackerTurnCredentials"/> is on.
     /// </summary>
     internal async Task EnsureTurnCredentialsAsync()
     {
-        if (TurnCredentials != null || Interlocked.Exchange(ref _turnRequested, 1) == 1) return;
+        if (TurnCredentials != null) return;
+        Task<TrackerTurnCredentials> request;
+        lock (_turnLock) request = _turnInFlight ??= RequestTurnCredentialsAsync(keepFresh: true);
         try
         {
-            await RequestTurnCredentialsAsync(keepFresh: true).ConfigureAwait(false);
+            await request.ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            Interlocked.Exchange(ref _turnRequested, 0);
+            lock (_turnLock) if (ReferenceEquals(_turnInFlight, request)) _turnInFlight = null;
             OnWarning?.Invoke($"No TURN credentials from {AnnounceUrl}: {ex.Message}");
         }
     }
+
+    /// <summary>The credentials request in flight, if any (completed once credentials were issued or refused).</summary>
+    internal Task? TurnCredentialsRequest { get { lock (_turnLock) return _turnInFlight; } }
 
     // ========================
     // CONSTRUCTOR

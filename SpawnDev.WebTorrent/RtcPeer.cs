@@ -13,6 +13,7 @@ public class RtcPeer : SimplePeer
     private IRTCPeerConnection? _pc;
     private IRTCDataChannel? _dc;
     private readonly RTCIceServerConfig[] _iceServers;
+    private readonly Func<Task<RTCIceServerConfig[]>>? _iceServersProvider;
     private readonly string? _iceTransportPolicy;
     private TaskCompletionSource<bool>? _openTcs;
     private bool _dcEverOpen;
@@ -97,11 +98,25 @@ public class RtcPeer : SimplePeer
         _iceTransportPolicy = iceTransportPolicy;
     }
 
+    /// <summary>
+    /// A peer whose ICE servers are resolved when it initializes (<see cref="InitAsync"/>), not when it is constructed: a
+    /// peer is constructed synchronously by a tracker, possibly while TURN credentials are still being requested, and the
+    /// provider can wait for them. Used by <see cref="WebTorrentClient"/> with
+    /// <see cref="WebTorrentClientOptions.UseTrackerTurnCredentials"/>.
+    /// </summary>
+    public RtcPeer(bool initiator, Func<Task<RTCIceServerConfig[]>> iceServersProvider, string? iceTransportPolicy = null, bool trickle = false)
+        : base(initiator, trickle: trickle)
+    {
+        _iceServersProvider = iceServersProvider ?? throw new ArgumentNullException(nameof(iceServersProvider));
+        _iceServers = Array.Empty<RTCIceServerConfig>();
+        _iceTransportPolicy = iceTransportPolicy;
+    }
+
     public override async Task InitAsync()
     {
         var config = new RTCPeerConnectionConfig
         {
-            IceServers = _iceServers,
+            IceServers = _iceServersProvider != null ? await _iceServersProvider().ConfigureAwait(false) : _iceServers,
             IceTransportPolicy = _iceTransportPolicy,
         };
 

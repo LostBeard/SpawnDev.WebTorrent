@@ -30,7 +30,7 @@ public sealed class LocalTrackerFixture : IAsyncDisposable
         Port = port;
     }
 
-    public static async Task<LocalTrackerFixture> StartAsync()
+    public static async Task<LocalTrackerFixture> StartAsync(TrackerServerOptions? options = null)
     {
         var port = GetFreeTcpPort();
         var builder = WebApplication.CreateBuilder();
@@ -38,7 +38,7 @@ public sealed class LocalTrackerFixture : IAsyncDisposable
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, port));
         var app = builder.Build();
         app.UseWebSockets();
-        var tracker = app.UseRtcSignaling("/announce", new TrackerServerOptions());
+        var tracker = app.UseRtcSignaling("/announce", options ?? new TrackerServerOptions());
         await app.StartAsync();
         return new LocalTrackerFixture(app, tracker, port);
     }

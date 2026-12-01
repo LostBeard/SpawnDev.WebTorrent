@@ -58,15 +58,24 @@ Environment=RTC__StunTurn__ListenAddress=0.0.0.0
 Environment=RTC__StunTurn__RelayAddress=64.246.234.108
 Environment=RTC__StunTurn__Realm=spawndev-rtc
 
-# Ephemeral credentials (TURN REST API pattern). 32 bytes of random base64.
-# Anyone with this can mint valid TURN credentials - rotate on leak, but
-# it's relay bandwidth, not a bank account. TrackerGated below adds a second
-# gate requiring an active WebSocket session with the tracker.
-Environment=RTC__StunTurn__EphemeralCredentialSharedSecret=HqcRxoWPnLwo2p5pxke3ca6xim4PL/MQvehuhmxfPH4=
+# Ephemeral credentials (TURN REST API pattern). The shared secret is NOT in this file: this file is
+# tracked in a PUBLIC repo (the secret that used to sit here was public from 2026-04-24 until its
+# rotation). It lives on the VM only, in the file below (mode 600, owner zed), as one line:
+#   RTC__StunTurn__EphemeralCredentialSharedSecret=<32 random bytes, base64>
+# deploy-hub.bat refuses to deploy when that file is missing, because TrackerGated=true without the
+# secret makes the ServerApp throw at startup and systemd would crash-loop the hub.
+EnvironmentFile=/home/zed/.config/spawndev_hub/secrets.env
 
 # Only peers currently announced to the signaling tracker can obtain a
 # TURN allocation (gates out scraping attackers even with the secret).
 Environment=RTC__StunTurn__TrackerGated=true
+
+# Tracker-issued TURN credentials: a peer sends {"action":"turn_credentials"} on its own /announce
+# socket and the tracker answers on that socket with these urls + a username/credential minted for that
+# socket's peer id (SpawnDev.RTC.Server 2.5.5+ EphemeralTurnCredentials.Issuer). TrackerGated above means
+# they work only while that peer stays announced. Clients re-ask at 3/4 of the lifetime.
+Environment=RTC__StunTurn__TrackerCredentialUrls=turn:hub.spawndev.com:3478?transport=udp;turn:hub.spawndev.com:3478?transport=tcp
+Environment=RTC__StunTurn__TrackerCredentialLifetimeSeconds=86400
 
 # Per-allocation relay socket port range. Must match the UDP range
 # forwarded on the router (192.168.1.113, UDP 49200:49299).

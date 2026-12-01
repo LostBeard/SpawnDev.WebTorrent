@@ -68,6 +68,9 @@ public class WebSocketTracker : IAsyncDisposable
     public bool Destroyed => _signal.Destroyed;
     public bool Reconnecting => _signal.Reconnecting;
     public int Retries => _signal.Retries;
+    /// <summary>True while the tracker WebSocket is open. The socket connects asynchronously after
+    /// <see cref="GetOrCreate"/>; announces made before that are queued, other requests are not.</summary>
+    public bool Connected => _signal.IsConnected;
 
     private readonly TrackerSignalingClient _signal;
     private readonly Func<bool, SimplePeer> _defaultFactory;
@@ -88,6 +91,27 @@ public class WebSocketTracker : IAsyncDisposable
     /// <summary>Socket (re)connected - a good moment to announce.</summary>
     public event Action? OnAnnounce;
 
+    /// <summary>
+    /// Raised for every set of TURN credentials the tracker issues to this peer, including each refresh
+    /// requested by <see cref="RequestTurnCredentialsAsync"/> with <c>keepFresh</c>.
+    /// </summary>
+    public event Action<TrackerTurnCredentials>? OnTurnCredentials;
+
+    /// <summary>The latest TURN credentials the tracker issued to this peer, or null.</summary>
+    public TrackerTurnCredentials? TurnCredentials => _signal.TurnCredentials;
+
+    /// <summary>
+    /// Asks the tracker for TURN credentials over this peer's own announce socket (<c>{"action":"turn_credentials"}</c>).
+    /// The tracker mints them for this socket's peer id only, and a tracker-gated TURN server (hub.spawndev.com) accepts
+    /// them only while this peer stays announced, so call it after <see cref="AnnounceAsync"/>. With
+    /// <paramref name="keepFresh"/> the credentials are re-requested at three quarters of each lifetime and
+    /// <see cref="OnTurnCredentials"/> fires with every new set. Throws <see cref="InvalidOperationException"/> when the
+    /// tracker refuses (not announced yet, or the tracker does not issue credentials) and <see cref="TimeoutException"/>
+    /// when it does not answer within <paramref name="timeout"/> (default 10 s).
+    /// </summary>
+    public Task<TrackerTurnCredentials> RequestTurnCredentialsAsync(bool keepFresh = false, TimeSpan? timeout = null, CancellationToken ct = default)
+        => _signal.RequestTurnCredentialsAsync(keepFresh, timeout, ct);
+
     // ========================
     // CONSTRUCTOR
     // ========================
@@ -98,6 +122,7 @@ public class WebSocketTracker : IAsyncDisposable
 
         _signal.OnConnected += () => OnAnnounce?.Invoke();
         _signal.OnWarning += w => OnWarning?.Invoke(w);
+        _signal.OnTurnCredentials += c => OnTurnCredentials?.Invoke(c);
         _signal.OnSwarmStats += (room, stats) =>
         {
             var update = new TrackerUpdate

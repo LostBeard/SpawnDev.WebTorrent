@@ -19,6 +19,12 @@ using System.Net;
 //   RTC__StunTurn__TrackerGated                 Only tracker-announced peers can allocate (requires shared secret)
 //   RTC__StunTurn__RelayPortRangeStart          Low bound of per-allocation relay ports (inclusive, for NAT)
 //   RTC__StunTurn__RelayPortRangeEnd            High bound. Constrains relay sockets to a forwardable range
+//   RTC__StunTurn__TrackerCredentialUrls        Semicolon/comma-separated TURN urls the tracker hands out with
+//                                               credentials ({"action":"turn_credentials"} on /announce), e.g.
+//                                               turn:hub.spawndev.com:3478?transport=udp;turn:hub.spawndev.com:3478?transport=tcp
+//                                               Unset = the tracker does not issue credentials. Requires the shared secret.
+//   RTC__StunTurn__TrackerCredentialLifetimeSeconds  Lifetime of each issued credential (default 3600, min 10).
+//                                               Clients re-ask at 3/4 of it.
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -60,6 +66,24 @@ if (!string.IsNullOrWhiteSpace(allowedOriginsRaw))
     trackerOptions.AllowedOrigins = allowedOriginsRaw
         .Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
         .ToArray();
+}
+
+// Tracker-issued TURN credentials. A peer asks on its OWN announce socket, so holding the socket is the proof of
+// identity: the credentials are minted for that socket's peer id, and the tracker-gated TURN resolver below
+// accepts them only while that peer stays announced. Must be set before UseRtcSignaling consumes the options.
+// A peer id is public in every announce, which is why this is NOT an HTTP endpoint keyed by peer id.
+var turnCredentialUrls = (config.GetValue<string?>("RTC:StunTurn:TrackerCredentialUrls") ?? "")
+    .Split(new[] { ';', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+var turnCredentialLifetimeSeconds = config.GetValue("RTC:StunTurn:TrackerCredentialLifetimeSeconds", 3600);
+if (turnCredentialUrls.Length > 0)
+{
+    var issuerSecret = config.GetValue<string?>("RTC:StunTurn:EphemeralCredentialSharedSecret");
+    if (!config.GetValue("RTC:StunTurn:Enabled", false) || string.IsNullOrEmpty(issuerSecret))
+        throw new InvalidOperationException(
+            "RTC__StunTurn__TrackerCredentialUrls requires RTC__StunTurn__Enabled=true and RTC__StunTurn__EphemeralCredentialSharedSecret: " +
+            "the credentials are signed with that secret and only this process's TURN server can accept them.");
+    trackerOptions.TurnCredentials = EphemeralTurnCredentials.Issuer(
+        issuerSecret, turnCredentialUrls, TimeSpan.FromSeconds(turnCredentialLifetimeSeconds));
 }
 
 builder.Services.AddSingleton(new WebSeedServer(config.GetValue("WebSeed:Directory", "seed-data")!));
@@ -169,6 +193,8 @@ app.MapGet("/", () => new
         authMode = stunTurnEnabledView
             ? (ephemeralCredsSet ? (trackerGatedView ? "ephemeral + tracker-gated" : "ephemeral") : "long-term")
             : null,
+        trackerIssuesCredentials = trackerOptions.TurnCredentials != null,
+        trackerCredentialLifetimeSeconds = trackerOptions.TurnCredentials != null ? (int?)turnCredentialLifetimeSeconds : null,
     },
     originAllowlistEnabled = trackerOptions.AllowedOrigins is { Count: > 0 },
     endpoints = new
@@ -305,6 +331,9 @@ if (turnEnabled && turnServer != null)
         ? (config.GetValue("RTC:StunTurn:TrackerGated", false) ? "ephemeral + tracker-gated" : "ephemeral")
         : "long-term";
     Console.WriteLine($"  STUN/TURN:    UDP :{config.GetValue("RTC:StunTurn:Port", 3478)} (auth={authMode})");
+    Console.WriteLine(trackerOptions.TurnCredentials != null
+        ? $"  TURN creds:   issued on /announce ({{\"action\":\"turn_credentials\"}}), lifetime {turnCredentialLifetimeSeconds} s, urls {string.Join(" ", turnCredentialUrls)}"
+        : "  TURN creds:   not issued by the tracker (set RTC__StunTurn__TrackerCredentialUrls)");
     var rangeStart = config.GetValue("RTC:StunTurn:RelayPortRangeStart", 0);
     var rangeEnd = config.GetValue("RTC:StunTurn:RelayPortRangeEnd", 0);
     if (rangeStart > 0 && rangeEnd >= rangeStart)

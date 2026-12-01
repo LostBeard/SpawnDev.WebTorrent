@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.11</Version>
-		<PackageReleaseNotes>v4.2.8 - Rebuilt against SpawnDev.SpawnJS 2.1.17. 4.2.7 was compiled against SpawnJS 2.1.7, where FileSystemWritableFileStream.Seek and .Truncate took a ulong; 2.1.17 takes a long. The change is source-compatible, so every build of every consumer stayed green while the shipped IL still called the ulong overloads - the failure only appears at runtime, as MissingMethodException, and only on the code path that runs. Both call sites are on the real piece-write path (AsyncFSFileStore.WriteViewViaWritableAsync and GetWritableAsync), not only the OPFS layout probes, so any download taking the writable path threw. No API or behaviour change in this package: a recompile against the current SpawnJS is the entire fix. The two broken references were found by resolving every SpawnJS memberref in the shipped assembly against the assembly that actually loads, which is now a build gate (_tools/AbiCheck) rather than something a consumer discovers.</PackageReleaseNotes>
+		<Version>4.2.12</Version>
+		<PackageReleaseNotes>v4.2.12 - Tracker-issued TURN credentials: WebSocketTracker.RequestTurnCredentialsAsync / OnTurnCredentials / TurnCredentials (SpawnDev.RTC 2.5.6) ask the tracker for short-lived TURN credentials over the peer's own announce socket; hub.spawndev.com issues them, valid only while the peer stays announced. WebSocketTracker.Connected. Dependencies: SpawnDev.RTC 2.2.4 -> 2.5.6, SpawnDev.SpawnJS 2.1.17 -> 3.0.12, SpawnDev.SpawnJS.Cryptography 2.0.2 -> 2.2.1, SpawnDev.AsyncFileSystem 2.2.0 -> 2.3.0. See CHANGELOG.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

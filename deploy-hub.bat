@@ -19,6 +19,7 @@ set PROJECT=SpawnDev.WebTorrent.ServerApp\SpawnDev.WebTorrent.ServerApp.csproj
 set PUBLISH_DIR=SpawnDev.WebTorrent.ServerApp\bin\publish
 set UNIT_SRC=deploy\spawndev_hub\spawndev_hub.service
 set UNIT_DEST_REMOTE=/etc/systemd/system/spawndev_hub.service
+set SECRETS_REMOTE=/home/zed/.config/spawndev_hub/secrets.env
 
 echo -----------------------------------------------------------
 echo   Deploy SpawnDev.WebTorrent.ServerApp
@@ -36,6 +37,17 @@ if errorlevel 1 (
 )
 echo       Published to %PUBLISH_DIR%
 echo.
+
+REM -- Preflight: the TURN shared secret lives ONLY on the VM (the unit file is in a public repo and
+REM    reads it via EnvironmentFile). Without it, TrackerGated=true makes the ServerApp throw at startup
+REM    and systemd crash-loops the hub, so refuse before stopping anything.
+ssh %HOST% "test -s %SECRETS_REMOTE%"
+if errorlevel 1 (
+    echo SECRETS FILE MISSING: %SECRETS_REMOTE% on %HOST%
+    echo It must hold one line: RTC__StunTurn__EphemeralCredentialSharedSecret=^<32 random bytes, base64^>
+    echo Owner zed, mode 600. Nothing was stopped or copied.
+    exit /b 1
+)
 
 REM -- Step 2: Stop remote service --
 echo [2/5] Stopping %SERVICE%...

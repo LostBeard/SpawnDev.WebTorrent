@@ -1085,7 +1085,11 @@ public partial class Torrent
             // Lazy-Hash: once the WHOLE file is present every piece hash has been computed, so finalize the real
             // infohash BEFORE OnDone fires (consumers then see an identified, seedable torrent). Requires ALL
             // pieces (not just a selected subset) so the computed info dict is complete.
-            if (LazyHash && Bitfield.All(b => b)) FinalizeLazyHash();
+            bool wholeTorrent = Bitfield.All(b => b);
+            if (LazyHash && wholeTorrent) FinalizeLazyHash();
+            // Tell the trackers (before, every WebSocket re-announce repeated the "started" left forever, so a
+            // finished download stayed a leecher in the swarm stats). Only for the WHOLE torrent, not a selection.
+            if (wholeTorrent) AnnounceCompletedOnce();
             OnDone?.Invoke();
             OnIdle?.Invoke();
             // AFTER the events, never before: the unpack moves the whole torrent (~2.9 s/GB measured), and

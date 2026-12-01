@@ -56,7 +56,9 @@ public class HttpTracker : IAsyncDisposable
         sb.Append("&port=").Append(opts.Port);
         sb.Append("&uploaded=").Append(opts.Uploaded);
         sb.Append("&downloaded=").Append(opts.Downloaded);
-        sb.Append("&left=").Append(opts.Left);
+        // left < 0 = unknown (no metadata yet): an empty value, as bittorrent-tracker's querystring sends a non-finite left.
+        sb.Append("&left=");
+        if (opts.Left >= 0) sb.Append(opts.Left);
         sb.Append("&compact=1");
         sb.Append("&numwant=50");
 

@@ -20,6 +20,24 @@ public class Discovery : IAsyncDisposable
     private readonly Func<bool, SimplePeer> _createPeerFunc;
     private readonly HttpClient _http;
     private readonly bool _requestTurnCredentials;
+    private readonly Func<AnnounceOptions>? _currentStats;
+
+    /// <summary>
+    /// The torrent's CURRENT uploaded / downloaded / left, merged into every announce, periodic ones included - as
+    /// bittorrent-tracker's <c>_defaultAnnounceOpts</c> merges the torrent's <c>_getAnnounceOpts()</c>. Without it the
+    /// re-announces went out as <c>new AnnounceOptions { Port }</c>: left=0, so a peer still downloading was reported
+    /// as a seed (and SpawnDev.RTC.Server marks a left=0 peer a seeder for good).
+    /// </summary>
+    private AnnounceOptions WithCurrentStats(AnnounceOptions opts)
+    {
+        var s = _currentStats?.Invoke();
+        if (s == null) return opts;
+        return new AnnounceOptions
+        {
+            Event = opts.Event, Port = opts.Port, Numwant = opts.Numwant,
+            Uploaded = s.Uploaded, Downloaded = s.Downloaded, Left = s.Left,
+        };
+    }
 
     /// <summary>The WebSocket (WebRTC signaling) trackers this torrent announces to. Shared connections: the same
     /// instance serves every torrent of the client that uses that tracker URL.</summary>
@@ -50,10 +68,14 @@ public class Discovery : IAsyncDisposable
     /// <param name="requestTurnCredentials">Ask each WebSocket tracker for TURN credentials (kept fresh) so the peers
     /// this client creates can relay through the tracker's TURN server. See
     /// <see cref="WebTorrentClientOptions.UseTrackerTurnCredentials"/>.</param>
+    /// <param name="currentStats">The torrent's current uploaded / downloaded / left (left &lt; 0 = unknown, before
+    /// metadata), read for EVERY announce including the trackers' periodic ones. Null keeps the caller's values.</param>
     public Discovery(byte[] infoHash, byte[] peerId, string[] announceUrls,
-                     Func<bool, SimplePeer> createPeerFunc, HttpClient http, bool requestTurnCredentials = false)
+                     Func<bool, SimplePeer> createPeerFunc, HttpClient http, bool requestTurnCredentials = false,
+                     Func<AnnounceOptions>? currentStats = null)
     {
         _requestTurnCredentials = requestTurnCredentials;
+        _currentStats = currentStats;
         InfoHash = infoHash;
         InfoHashHex = Convert.ToHexString(infoHash).ToLowerInvariant();
         PeerId = peerId;
@@ -79,7 +101,7 @@ public class Discovery : IAsyncDisposable
                 Action announceHandler = () =>
                 {
                     if (Destroyed) return;
-                    _ = AnnounceWebSocketAsync(tracker, new AnnounceOptions { Port = _lastAdvertisedPort });
+                    _ = AnnounceWebSocketAsync(tracker, WithCurrentStats(new AnnounceOptions { Port = _lastAdvertisedPort }));
                     OnTrackerAnnounce?.Invoke();
                 };
                 tracker.OnAnnounce += announceHandler;
@@ -93,7 +115,7 @@ public class Discovery : IAsyncDisposable
                 tracker.OnWarning += (msg) => OnWarning?.Invoke(msg);
                 tracker.OnAnnounce += () =>
                 {
-                    _ = tracker.AnnounceAsync(new AnnounceOptions { Port = _lastAdvertisedPort });
+                    _ = tracker.AnnounceAsync(WithCurrentStats(new AnnounceOptions { Port = _lastAdvertisedPort }));
                     OnTrackerAnnounce?.Invoke();
                 };
                 _httpTrackers.Add(tracker);
@@ -123,7 +145,7 @@ public class Discovery : IAsyncDisposable
     public async Task AnnounceAsync(AnnounceOptions? opts = null)
     {
         if (Destroyed) return;
-        opts ??= new AnnounceOptions();
+        opts = WithCurrentStats(opts ?? new AnnounceOptions());
 
         // Capture the advertised port so periodic tracker-scheduled re-announces
         // (HttpTracker._announceTimer, WebSocketTracker.OnAnnounce) keep
@@ -145,7 +167,16 @@ public class Discovery : IAsyncDisposable
                 // inside UdpTrackerClient reuses _currentPort, so this single
                 // call locks the advertised port for the lifetime of the tracker.
                 var advertisePort = opts.Port > 0 ? opts.Port : 6881;
-                tasks.Add(AnnounceWithIsolation(() => t.StartAsync(InfoHash, advertisePort), "udp"));
+                tasks.Add(AnnounceWithIsolation(() => t.StartAsync(InfoHash, advertisePort,
+                    stats: () => WithCurrentStats(new AnnounceOptions())), "udp"));
+            }
+            else if (opts.Event == "completed")
+            {
+                // A connected UDP tracker announces on its own loop; "completed" was never sent to it. ("stopped" is
+                // sent by UdpTrackerClient.StopAsync when Discovery disposes it, so it is not repeated here.)
+                var completed = opts;
+                tasks.Add(AnnounceWithIsolation(() => t.AnnounceAsync(InfoHash, t.CurrentPort, completed.Uploaded,
+                    completed.Downloaded, completed.Left, UdpTrackerClient.AnnounceEvent.Completed), "udp"));
             }
         }
 

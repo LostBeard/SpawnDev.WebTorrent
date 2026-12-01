@@ -26,6 +26,10 @@ public class UdpTrackerClient : IAsyncDisposable
     private DateTime _connectionExpiry;
     private byte[]? _currentInfoHash;
     private int _currentPort;
+    private Func<AnnounceOptions>? _stats;
+
+    /// <summary>The port this client advertises (set by <see cref="StartAsync"/>).</summary>
+    public int CurrentPort => _currentPort;
     private int _announceIntervalSecs = 1800;
     private CancellationTokenSource? _reAnnounceCts;
 
@@ -51,8 +55,11 @@ public class UdpTrackerClient : IAsyncDisposable
         _peerId = peerId;
     }
 
-    public async Task StartAsync(byte[] infoHash, int port, CancellationToken ct = default)
+    /// <param name="stats">The torrent's current uploaded / downloaded / left (left &lt; 0 = unknown), read for every
+    /// announce this client sends on its own (start, periodic, stop). Null = 0 / 0 / unknown.</param>
+    public async Task StartAsync(byte[] infoHash, int port, CancellationToken ct = default, Func<AnnounceOptions>? stats = null)
     {
+        _stats = stats;
         if (OperatingSystem.IsBrowser()) return; // UDP not available in browser
 
         _currentInfoHash = infoHash;
@@ -67,7 +74,8 @@ public class UdpTrackerClient : IAsyncDisposable
             await ConnectAsync(ct);
             if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[UDPTracker] Connected to {_host}:{_port}, announcing...");
             // left=-1 means unknown size (magnet). Trackers treat this as a leecher, not a seeder.
-            await AnnounceAsync(infoHash, port, 0, 0, -1, AnnounceEvent.Started, ct);
+            var s = _stats?.Invoke();
+            await AnnounceAsync(infoHash, port, s?.Uploaded ?? 0, s?.Downloaded ?? 0, s?.Left ?? -1, AnnounceEvent.Started, ct);
             if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[UDPTracker] Announced to {_host}:{_port}");
 
             _reAnnounceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -88,7 +96,10 @@ public class UdpTrackerClient : IAsyncDisposable
             {
                 await Task.Delay(TimeSpan.FromSeconds(_announceIntervalSecs), ct);
                 if (_currentInfoHash != null && _udp != null)
-                    await AnnounceAsync(_currentInfoHash, _currentPort, 0, 0, -1, AnnounceEvent.None, ct);
+                {
+                    var s = _stats?.Invoke();
+                    await AnnounceAsync(_currentInfoHash, _currentPort, s?.Uploaded ?? 0, s?.Downloaded ?? 0, s?.Left ?? -1, AnnounceEvent.None, ct);
+                }
             }
         }
         catch (OperationCanceledException) { }
@@ -234,7 +245,8 @@ public class UdpTrackerClient : IAsyncDisposable
             try
             {
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await AnnounceAsync(_currentInfoHash, _currentPort, 0, 0, 0, AnnounceEvent.Stopped, cts.Token);
+                var s = _stats?.Invoke();
+                await AnnounceAsync(_currentInfoHash, _currentPort, s?.Uploaded ?? 0, s?.Downloaded ?? 0, s?.Left ?? 0, AnnounceEvent.Stopped, cts.Token);
             }
             catch { }
         }

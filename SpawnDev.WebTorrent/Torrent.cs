@@ -1004,6 +1004,31 @@ public partial class Torrent : IAsyncDisposable
     // DISCOVERY
     // ========================
 
+    /// <summary>
+    /// uploaded / downloaded / left for a tracker announce, read fresh for every announce (periodic ones included).
+    /// left is the bytes still to download; -1 (unknown) before the metadata arrives, so a magnet that has not
+    /// resolved yet is never reported as a seed.
+    /// </summary>
+    internal AnnounceOptions CurrentAnnounceStats() => new()
+    {
+        Uploaded = UploadedTotal,
+        Downloaded = Downloaded,
+        Left = HasMetadata && Length > 0 ? Math.Max(Length - Downloaded, 0) : -1,
+        Port = _client?.AdvertisedTcpPort ?? 0,
+    };
+
+    // "completed" goes to the trackers once, when a download that STARTED incomplete finishes the whole torrent
+    // (BEP 3). A torrent that was already complete when it started (a seed) never sends it.
+    private bool _startedIncomplete;
+    private int _completedAnnounced;
+
+    private void AnnounceCompletedOnce()
+    {
+        if (!_startedIncomplete || _discovery == null || Destroyed) return;
+        if (Interlocked.Exchange(ref _completedAnnounced, 1) == 1) return;
+        _ = _discovery.CompleteAsync();
+    }
+
     private void StartDiscovery()
     {
         // Discovery uses the 20-byte wire info hash — v1 hash if present, else first
@@ -1019,7 +1044,8 @@ public partial class Torrent : IAsyncDisposable
             infoHashBytes, _client.PeerIdBuffer, AnnounceUrls,
             (initiator) => { PeersAttempted++; return _client.CreatePeer(initiator); },
             _http!,
-            requestTurnCredentials: _client.UseTrackerTurnCredentials
+            requestTurnCredentials: _client.UseTrackerTurnCredentials,
+            currentStats: CurrentAnnounceStats
         );
         _client.RegisterTurnTrackers(_discovery.WebSocketTrackers);
 
@@ -1028,15 +1054,12 @@ public partial class Torrent : IAsyncDisposable
         _discovery.OnWarning += (msg) => OnWarning?.Invoke(msg);
         _discovery.OnTrackerUpdate += (update) => TrackerStats[update.AnnounceUrl] = update;
 
-        _ = _discovery.AnnounceAsync(new AnnounceOptions
-        {
-            Event = "started",
-            Left = Math.Max(Length - Downloaded, 0),
-            // Advertise our TCP listener port to mainline trackers so other
-            // clients can dial us in. 0 if no advertising enabled / no listener
-            // bound; keeps prior behavior on the legacy code path.
-            Port = _client.AdvertisedTcpPort,
-        });
+        // Advertise our TCP listener port to mainline trackers so other clients can dial us in (0 if no advertising
+        // enabled / no listener bound). uploaded / downloaded / left come from CurrentAnnounceStats.
+        var started = CurrentAnnounceStats();
+        started.Event = "started";
+        _startedIncomplete = started.Left != 0;
+        _ = _discovery.AnnounceAsync(started);
 
         // BEP 27: Private torrents MUST NOT use DHT, PEX, or LSD.
         // PEX is handled per-wire in UtPexExtension.IsPrivate.

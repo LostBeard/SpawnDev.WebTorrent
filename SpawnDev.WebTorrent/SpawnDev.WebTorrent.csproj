@@ -10,7 +10,7 @@
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<Version>4.2.13</Version>
-		<PackageReleaseNotes>v4.2.13 - Trackers see what this client really has: every announce (periodic ones included) carries the torrent's current uploaded/downloaded/left (re-announces sent left=0, a downloader was reported as a seed), and a finished download announces completed. On SpawnDev.RTC 2.5.11. See CHANGELOG.</PackageReleaseNotes>
+		<PackageReleaseNotes>v4.2.13 - Trackers see what this client really has: every announce (periodic ones included) carries the torrent's current uploaded/downloaded/left (re-announces sent left=0, a downloader was reported as a seed), and a finished download announces completed. On SpawnDev.RTC 2.5.12. See CHANGELOG.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

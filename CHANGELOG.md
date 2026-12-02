@@ -1,13 +1,13 @@
 # Changelog
 
-## 4.2.13 - trackers see what this client really has; on SpawnDev.RTC 2.5.11
+## 4.2.13 - trackers see what this client really has; on SpawnDev.RTC 2.5.12
 
 Found reviewing PR #1 (BEP 21 partial seeding, by jasminsehic; not merged, see the PR for why). Checked against our code and against a real tracker (SpawnDev.RTC.Server, the hub's):
 
 - 🔴 **Every re-announce reported the client as a finished seed.** The WebSocket tracker's connect-time announce and the HTTP tracker's periodic announce were built as `new AnnounceOptions { Port }`: uploaded=0, downloaded=0, **left=0**. A client still downloading was a seed in the swarm stats, and SpawnDev.RTC.Server marks a left=0 peer a seeder for good. `Discovery` now takes the torrent's current stats (`Torrent.CurrentAnnounceStats`: uploaded, downloaded, left = length - downloaded, or unknown before the metadata) and merges them into EVERY announce, periodic ones included, as bittorrent-tracker's `_defaultAnnounceOpts` merges the torrent's `_getAnnounceOpts()`. `UdpTrackerClient` uses them for its own start / periodic / stop announces (it sent 0 / 0 / unknown).
 - 🔴 **"completed" was never announced.** `Discovery.CompleteAsync` existed but nothing called it, and SpawnDev.RTC's periodic WebSocket re-announce repeats the last options it was given, so a finished download kept re-announcing its "started" left forever: a seed counted as a leecher. A download that started incomplete now announces "completed" once when the WHOLE torrent is done (not a selection; a torrent that started complete never sends it), to WebSocket, HTTP and, newly, already-connected UDP trackers.
 - Unknown left (a magnet before its metadata) goes out as unknown, never 0: null on WebSocket, all-ones on UDP, an empty value on HTTP (as bittorrent-tracker does).
-- Dependencies: SpawnDev.RTC / RTC.Server 2.5.10 -> 2.5.11 (a client that asked for tracker TURN credentials with keepFresh re-asks at once after a reconnect).
+- Dependencies: SpawnDev.RTC / RTC.Server 2.5.10 -> 2.5.12 (2.5.12: an intermittent desktop ICE failure, a responder race that sent a binding error, is fixed; 2.5.11: a client that asked for tracker TURN credentials with keepFresh re-asks at once after a reconnect).
 - Tests (`DesktopAnnounceStatsTest`, real in-process SpawnDev.RTC.Server tracker, announce interval 1 s, read from the tracker's own room state): `Downloader_StaysALeecherOnTheTracker_ThroughReannounces` (red before: seeders=1 for a client at 0%) and `Downloader_IsASeederOnTheTracker_AfterItCompletes` (red without the "completed" announce: the finished downloader stays a leecher; NOT red with both fixes reverted, because the left=0 bug masks it, so each fix was red-checked on its own).
 
 ## 4.2.12 - tracker-issued TURN credentials; on SpawnDev.RTC 2.5.10 and SpawnJS 3

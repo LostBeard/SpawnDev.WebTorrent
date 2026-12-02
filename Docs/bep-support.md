@@ -17,6 +17,7 @@ Status of BEP implementation in SpawnDev.WebTorrent.
 | [17](http://bittorrent.org/beps/bep_0017.html) | HTTP Seeding (Hoffman) | Yes | Yes | 1 | HTTP range request web seeds |
 | [19](http://bittorrent.org/beps/bep_0019.html) | WebSeed (GetRight style) | Yes | Yes | 1 | Multi-file piece assembly, path-safe URL encoding |
 | [20](http://bittorrent.org/beps/bep_0020.html) | Peer ID Conventions | Yes | Yes | 2 | Azureus-style: `-WW{ver}-` (WebTorrent-compatible) + random suffix |
+| [21](https://www.bittorrent.org/beps/bep_0021.html) | Partial Seeds | Yes* | Yes* | Shared BEP 21 tests | Upload-only partial seeding, paused tracker announces, BEP 10 `upload_only`, and desktop UDP event 4 compatibility. |
 | [23](http://bittorrent.org/beps/bep_0023.html) | Tracker Returns Compact Peer Lists | Yes | Yes | 3 | Via UDP, HTTP, and PEX compact format |
 | [27](http://bittorrent.org/beps/bep_0027.html) | Private Torrents | Yes | Yes | 2 | Private flag in torrent creation and parsing |
 | [44](http://bittorrent.org/beps/bep_0044.html) | Storing Arbitrary Data in DHT | Yes | Yes* | 5 | Desktop: full DHT put/get. Browser: via WebSocket tracker relay (AgentChannel). Ed25519 signed. |

@@ -804,8 +804,12 @@ public class WebTorrentClient : IAsyncDisposable
                                 torrent.Pieces[i] = new Piece(0);
                             }
                         }
+                        torrent.RebuildCompletionAccounting();
                         if (torrent.PieceCount > 0 && torrent.Bitfield.All(b => b))
+                        {
                             torrent.Done = true;
+                            torrent.MarkCompletionNotificationRaised();
+                        }
                     }
                     if (VerboseLogging) Console.WriteLine($"[WebTorrentClient] Restored: {torrent.Name} ({torrent.CompletedPieces}/{torrent.PieceCount} pieces, paused)");
                 }
@@ -956,6 +960,7 @@ public class WebTorrentClient : IAsyncDisposable
             torrent.Pieces[i] = new Piece(0);
         }
 
+        torrent.RebuildCompletionAccounting();
         return await RegisterSeededAsync(torrent);
     }
 
@@ -982,6 +987,7 @@ public class WebTorrentClient : IAsyncDisposable
             torrent.Bitfield[i] = true;
             torrent.Pieces[i] = new Piece(0);
         }
+        torrent.RebuildCompletionAccounting();
         return await RegisterSeededAsync(torrent);
     }
 
@@ -989,6 +995,7 @@ public class WebTorrentClient : IAsyncDisposable
     private async Task<Torrent> RegisterSeededAsync(Torrent torrent)
     {
         torrent.Done = true;
+        torrent.MarkCompletionNotificationRaised();
 
         // 🔴 SEEDING COMPLETES A TORRENT WITHOUT EVER GOING THROUGH CheckDone, so the unpack has to be
         // started here too. Without this a seeded torrent under the ContentFiles layout sits in piece files

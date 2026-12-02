@@ -240,6 +240,7 @@ public class Wire : IAsyncDisposable
     private bool _finished;
     private bool _handshakeSent;
     private bool _extendedHandshakeSent;
+    private readonly SemaphoreSlim _extendedHandshakeSendLock = new(1, 1);
     private byte[]? _infoHash;
 
     // Serializes outbound writes. NetworkStream / DataChannel sends MUST NOT
@@ -421,6 +422,29 @@ public class Wire : IAsyncDisposable
         if (!PeerExtendedMapping.TryGetValue(extName, out var extId))
             throw new Exception($"Unrecognized extension: {extName}");
         return Extended(extId, payload);
+    }
+
+    /// <summary>Set BEP 21 upload_only in the extended handshake. If the handshake
+    /// has already been sent, send an updated extended handshake without repeating
+    /// the BitTorrent handshake.</summary>
+    public async Task SetUploadOnlyAsync(bool uploadOnly)
+    {
+        await _extendedHandshakeSendLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            int value = uploadOnly ? 1 : 0;
+            bool wasUploadOnly = ExtendedHandshake.TryGetValue("upload_only", out var current) &&
+                (current is int i && i == 1 || current is long l && l == 1);
+            if (wasUploadOnly == uploadOnly) return;
+
+            ExtendedHandshake["upload_only"] = value;
+            if (_handshakeSent && PeerExtensions.Extended)
+                await SendExtendedHandshakeCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _extendedHandshakeSendLock.Release();
+        }
     }
 
     // ========================
@@ -896,14 +920,31 @@ public class Wire : IAsyncDisposable
 
     private async Task _sendExtendedHandshake()
     {
+        await _extendedHandshakeSendLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            // The initial handshake can be requested by both the local handshake
+            // path and the remote-handshake callback. Recheck under the lock so
+            // those concurrent paths cannot send the same handshake twice.
+            if (!_extendedHandshakeSent)
+                await SendExtendedHandshakeCoreAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _extendedHandshakeSendLock.Release();
+        }
+    }
+
+    private async Task SendExtendedHandshakeCoreAsync()
+    {
         var msg = new Dictionary<string, object>(ExtendedHandshake);
         var m = new Dictionary<string, object>();
         foreach (var (extId, name) in ExtendedMapping)
             m[name] = extId;
-        msg["m"] = m;
 
+        msg["m"] = m;
         var encoded = BencodeEncoder.Encode(msg);
-        await Extended(0, encoded);
+        await Extended(0, encoded).ConfigureAwait(false);
         _extendedHandshakeSent = true;
     }
 

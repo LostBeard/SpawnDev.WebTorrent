@@ -474,4 +474,6 @@ public class TrackerUpdate
     public string AnnounceUrl { get; set; } = "";
     public int Complete { get; set; }
     public int Incomplete { get; set; }
+    /// <summary>BEP 21 active downloaders, when the tracker provides the optional count.</summary>
+    public int? Downloaders { get; set; }
 }

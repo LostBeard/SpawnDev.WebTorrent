@@ -22,117 +22,142 @@ public class SelectionItem
 /// </summary>
 public class Selections : IEnumerable<SelectionItem>
 {
+    private readonly object _sync = new();
     private readonly List<SelectionItem> _items = new();
 
-    public int Length => _items.Count;
+    public int Length
+    {
+        get { lock (_sync) return _items.Count; }
+    }
 
     public SelectionItem? Get(int index)
-        => index >= 0 && index < _items.Count ? _items[index] : null;
+    {
+        lock (_sync)
+            return index >= 0 && index < _items.Count ? _items[index] : null;
+    }
 
     public void Swap(int i, int j)
-        => (_items[i], _items[j]) = (_items[j], _items[i]);
+    {
+        lock (_sync)
+            (_items[i], _items[j]) = (_items[j], _items[i]);
+    }
 
-    public void Clear() => _items.Clear();
+    public void Clear()
+    {
+        lock (_sync) _items.Clear();
+    }
 
     public void Sort(Comparison<SelectionItem>? sortFn = null)
     {
-        sortFn ??= (a, b) => a.From - b.From;
-        _items.Sort(sortFn);
+        lock (_sync)
+        {
+            sortFn ??= (a, b) => a.From - b.From;
+            _items.Sort(sortFn);
+        }
     }
 
     public void Insert(SelectionItem newItem)
     {
-        if (newItem.From > newItem.To)
-            throw new ArgumentException("Invalid interval");
-        if (!newItem.IsStreamSelection)
-            Concatenate(newItem);
-        _items.Add(newItem);
-        // Sort by priority descending so high-priority selections are tried first
-        _items.Sort((a, b) => b.Priority - a.Priority);
+        lock (_sync)
+        {
+            if (newItem.From > newItem.To)
+                throw new ArgumentException("Invalid interval");
+            if (!newItem.IsStreamSelection)
+                Concatenate(newItem);
+            _items.Add(newItem);
+            // Sort by priority descending so high-priority selections are tried first
+            _items.Sort((a, b) => b.Priority - a.Priority);
+        }
     }
 
     public void Concatenate(SelectionItem newItem)
     {
-        for (int i = 0; i < _items.Count; i++)
+        lock (_sync)
         {
-            var existing = _items[i];
-            if (existing.IsStreamSelection) continue;
-
-            if (IsLowerIntersecting(newItem, existing))
-                newItem.From = existing.From;
-            else if (IsUpperIntersecting(newItem, existing))
-                newItem.To = existing.To;
-            else if (IsInsideExisting(newItem, existing))
+            for (int i = 0; i < _items.Count; i++)
             {
-                newItem.From = existing.From;
-                newItem.To = existing.To;
-            }
-            else if (IsCoveringExisting(newItem, existing))
-                continue;
-            else
-                continue;
+                var existing = _items[i];
+                if (existing.IsStreamSelection) continue;
 
-            MergePriorityAndNotify(newItem, existing);
+                if (IsLowerIntersecting(newItem, existing))
+                    newItem.From = existing.From;
+                else if (IsUpperIntersecting(newItem, existing))
+                    newItem.To = existing.To;
+                else if (IsInsideExisting(newItem, existing))
+                {
+                    newItem.From = existing.From;
+                    newItem.To = existing.To;
+                }
+                else if (IsCoveringExisting(newItem, existing))
+                    continue;
+                else
+                    continue;
+
+                MergePriorityAndNotify(newItem, existing);
+            }
+            Remove(newItem);
         }
-        Remove(newItem);
     }
 
     public void Remove(SelectionItem item)
     {
-        for (int i = 0; i < _items.Count; i++)
+        lock (_sync)
         {
-            var existing = _items[i];
-            if (existing.IsStreamSelection != item.IsStreamSelection) continue;
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var existing = _items[i];
+                if (existing.IsStreamSelection != item.IsStreamSelection) continue;
 
-            if (existing.IsStreamSelection)
-            {
-                if (existing.From == item.From && existing.To == item.To)
+                if (existing.IsStreamSelection)
                 {
-                    _items.RemoveAt(i);
-                    break; // stream selections: remove one at a time
-                }
-            }
-            else
-            {
-                if (IsLowerIntersecting(item, existing))
-                {
-                    existing.To = Math.Max(item.From - 1, 0);
-                }
-                else if (IsUpperIntersecting(item, existing))
-                {
-                    existing.From = item.To + 1;
-                }
-                else if (IsInsideExisting(item, existing))
-                {
-                    var replacements = new List<SelectionItem>();
-                    var start = new SelectionItem
+                    if (existing.From == item.From && existing.To == item.To)
                     {
-                        From = existing.From,
-                        To = Math.Max(item.From - 1, 0),
-                        Priority = existing.Priority,
-                        Notify = existing.Notify,
-                        IsStreamSelection = existing.IsStreamSelection
-                    };
-                    if (start.To - start.From >= 0 && item.From != 0)
-                        replacements.Add(start);
-                    var end = new SelectionItem
-                    {
-                        From = item.To + 1,
-                        To = existing.To,
-                        Priority = existing.Priority,
-                        Notify = existing.Notify,
-                        IsStreamSelection = existing.IsStreamSelection
-                    };
-                    if (end.To - end.From >= 0)
-                        replacements.Add(end);
-                    _items.RemoveAt(i);
-                    _items.InsertRange(i, replacements);
-                    i = i - 1 + replacements.Count;
+                        _items.RemoveAt(i);
+                        break; // stream selections: remove one at a time
+                    }
                 }
-                else if (IsCoveringExisting(item, existing))
+                else
                 {
-                    _items.RemoveAt(i);
-                    i--;
+                    if (IsLowerIntersecting(item, existing))
+                    {
+                        existing.To = Math.Max(item.From - 1, 0);
+                    }
+                    else if (IsUpperIntersecting(item, existing))
+                    {
+                        existing.From = item.To + 1;
+                    }
+                    else if (IsInsideExisting(item, existing))
+                    {
+                        var replacements = new List<SelectionItem>();
+                        var start = new SelectionItem
+                        {
+                            From = existing.From,
+                            To = Math.Max(item.From - 1, 0),
+                            Priority = existing.Priority,
+                            Notify = existing.Notify,
+                            IsStreamSelection = existing.IsStreamSelection
+                        };
+                        if (start.To - start.From >= 0 && item.From != 0)
+                            replacements.Add(start);
+                        var end = new SelectionItem
+                        {
+                            From = item.To + 1,
+                            To = existing.To,
+                            Priority = existing.Priority,
+                            Notify = existing.Notify,
+                            IsStreamSelection = existing.IsStreamSelection
+                        };
+                        if (end.To - end.From >= 0)
+                            replacements.Add(end);
+                        _items.RemoveAt(i);
+                        _items.InsertRange(i, replacements);
+                        i = i - 1 + replacements.Count;
+                    }
+                    else if (IsCoveringExisting(item, existing))
+                    {
+                        _items.RemoveAt(i);
+                        i--;
+                    }
                 }
             }
         }
@@ -140,7 +165,7 @@ public class Selections : IEnumerable<SelectionItem>
 
     private static void MergePriorityAndNotify(SelectionItem newItem, SelectionItem existing)
     {
-        if ((existing.Priority) > (newItem.Priority))
+        if (existing.Priority > newItem.Priority)
             newItem.Priority = existing.Priority;
 
         if (newItem.Notify != null && existing.Notify != null)
@@ -174,8 +199,9 @@ public class Selections : IEnumerable<SelectionItem>
 
     public IEnumerator<SelectionItem> GetEnumerator()
     {
-        for (int i = 0; i < _items.Count; i++)
-            yield return _items[i];
+        SelectionItem[] snapshot;
+        lock (_sync) snapshot = _items.ToArray();
+        return ((IEnumerable<SelectionItem>)snapshot).GetEnumerator();
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();

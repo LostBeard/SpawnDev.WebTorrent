@@ -24,6 +24,8 @@ var client = new WebTorrentClient(opts);
 | `EnableUtPex` | `bool` | `true` | Enable peer exchange wire extension (BEP 11) |
 | `DefaultTrackers` | `string[]?` | `null` | Trackers merged into every torrent (set to empty array to opt out) |
 | `IceServers` | `string[]?` | Google/Twilio STUN | ICE servers for WebRTC |
+| `UseTrackerTurnCredentials` | `bool` | `false` | Ask each WebSocket tracker for TURN credentials and give them to every WebRTC peer. See [turn-relay.md](turn-relay.md). |
+| `IceTransportPolicy` | `string?` | `null` (all) | `"relay"` = relay candidates only (test / diagnostic). |
 | `Blocklist` | `HashSet<string>?` | `null` | IP addresses to refuse connections from |
 | `DownloadLimit` | `long` | `-1` | Download bytes/sec ceiling. `-1` = unlimited, `0` = paused |
 | `UploadLimit` | `long` | `-1` | Upload bytes/sec ceiling. Wins over `BandwidthPolicy` when `>= 0`. |
@@ -161,6 +163,10 @@ Apply `policy` to `UploadRateLimiter.Rate` and update `BandwidthPolicy` in locks
 
 Set `UploadRateLimiter.Rate` directly without touching `BandwidthPolicy`. Use when `BandwidthPolicy = Custom` and you want to pin the exact bytes/sec.
 
+#### `GetIceServerConfigs()` / `GetIceServerConfigsAsync()`
+
+The ICE servers a new peer gets: `IceServers` (STUN) plus, with `UseTrackerTurnCredentials`, each tracker's latest TURN credentials. The async form first waits (at most 10 s) for a credentials request still in flight.
+
 #### `DisposeAsync()`
 
 Destroy the client, all torrents, and any TCP listener.
@@ -177,6 +183,7 @@ Destroy the client, all torrents, and any TCP listener.
 | `OnWarning` | `Action<string>` | Non-fatal warning |
 | `OnError` | `Action<Exception>` | Fatal error |
 | `OnMutableUpdate` | `Action<Torrent, string>` | BEP 46: mutable torrent updated to new info hash |
+| `OnPeerCreated` | `Action<SimplePeer>` | Every peer `CreatePeer` makes, before it initializes (instrumentation) |
 
 ### AddTorrentOptions
 

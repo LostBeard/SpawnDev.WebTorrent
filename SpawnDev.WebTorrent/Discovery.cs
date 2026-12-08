@@ -21,6 +21,25 @@ public class Discovery : IAsyncDisposable
     private readonly HttpClient _http;
     private readonly bool _requestTurnCredentials;
     private readonly Func<AnnounceOptions>? _currentStats;
+    private AnnounceOptions _lastOptions = new();
+
+    internal static AnnounceOptions PeriodicOptions(AnnounceOptions current) => new()
+    {
+        Port = current.Port,
+        Uploaded = current.Uploaded,
+        Downloaded = current.Downloaded,
+        Left = current.Left,
+        Numwant = current.Numwant,
+        Event = current.Event == "paused" ? "paused" : null
+    };
+
+    private AnnounceOptions GetPeriodicOptions()
+    {
+        var current = _currentStats?.Invoke() ?? _lastOptions;
+        var periodic = PeriodicOptions(current);
+        if (periodic.Port == 0) periodic.Port = _lastAdvertisedPort;
+        return periodic;
+    }
 
     /// <summary>
     /// The torrent's CURRENT uploaded / downloaded / left, merged into every announce, periodic ones included - as
@@ -34,7 +53,7 @@ public class Discovery : IAsyncDisposable
         if (s == null) return opts;
         return new AnnounceOptions
         {
-            Event = opts.Event, Port = opts.Port, Numwant = opts.Numwant,
+            Event = opts.Event, Port = opts.Port > 0 ? opts.Port : s.Port, Numwant = opts.Numwant,
             Uploaded = s.Uploaded, Downloaded = s.Downloaded, Left = s.Left,
         };
     }
@@ -101,7 +120,7 @@ public class Discovery : IAsyncDisposable
                 Action announceHandler = () =>
                 {
                     if (Destroyed) return;
-                    _ = AnnounceWebSocketAsync(tracker, WithCurrentStats(new AnnounceOptions { Port = _lastAdvertisedPort }));
+                    _ = AnnounceWebSocketAsync(tracker, GetPeriodicOptions());
                     OnTrackerAnnounce?.Invoke();
                 };
                 tracker.OnAnnounce += announceHandler;
@@ -115,7 +134,7 @@ public class Discovery : IAsyncDisposable
                 tracker.OnWarning += (msg) => OnWarning?.Invoke(msg);
                 tracker.OnAnnounce += () =>
                 {
-                    _ = tracker.AnnounceAsync(WithCurrentStats(new AnnounceOptions { Port = _lastAdvertisedPort }));
+                    _ = tracker.AnnounceAsync(GetPeriodicOptions());
                     OnTrackerAnnounce?.Invoke();
                 };
                 _httpTrackers.Add(tracker);
@@ -145,21 +164,34 @@ public class Discovery : IAsyncDisposable
     public async Task AnnounceAsync(AnnounceOptions? opts = null)
     {
         if (Destroyed) return;
-        opts = WithCurrentStats(opts ?? new AnnounceOptions());
+        var supplied = opts ?? new AnnounceOptions();
+        opts = WithCurrentStats(supplied);
 
         // Capture the advertised port so periodic tracker-scheduled re-announces
         // (HttpTracker._announceTimer, WebSocketTracker.OnAnnounce) keep
         // advertising the same port as the initial AnnounceAsync call.
         _lastAdvertisedPort = opts.Port;
+        _lastOptions = opts;
 
         var tasks = new List<Task>();
         foreach (var t in _wsTrackers)
+        {
             tasks.Add(AnnounceWithIsolation(() => AnnounceWebSocketAsync(t, opts), $"ws:{t.AnnounceUrl}"));
+        }
         foreach (var t in _httpTrackers)
+        {
             tasks.Add(AnnounceWithIsolation(() => t.AnnounceAsync(opts), $"http:{t.AnnounceUrl}"));
+        }
         foreach (var t in _udpTrackers)
         {
-            if (!t.IsConnected)
+            // StopAsync owns the UDP stopped announce and closes the socket. Routing
+            // "stopped" through AnnounceAsync and then disposing the tracker used to
+            // send the same event twice.
+            if (opts.Event == "stopped")
+            {
+                tasks.Add(AnnounceWithIsolation(() => t.StopAsync(), "udp"));
+            }
+            else if (!t.IsConnected)
             {
                 // 6881 default = classic BitTorrent. opts.Port > 0 means we have
                 // a TcpListenerService and want trackers to put us in their
@@ -167,16 +199,27 @@ public class Discovery : IAsyncDisposable
                 // inside UdpTrackerClient reuses _currentPort, so this single
                 // call locks the advertised port for the lifetime of the tracker.
                 var advertisePort = opts.Port > 0 ? opts.Port : 6881;
+                var initialEvent = opts.Event switch
+                {
+                    "completed" => UdpTrackerClient.AnnounceEvent.Completed,
+                    "paused" => UdpTrackerClient.AnnounceEvent.Paused,
+                    "started" => UdpTrackerClient.AnnounceEvent.Started,
+                    _ => GetPeriodicOptions().Event == "paused"
+                        ? UdpTrackerClient.AnnounceEvent.Paused
+                        : UdpTrackerClient.AnnounceEvent.Started,
+                };
                 tasks.Add(AnnounceWithIsolation(() => t.StartAsync(InfoHash, advertisePort,
-                    stats: () => WithCurrentStats(new AnnounceOptions())), "udp"));
+                    stats: GetPeriodicOptions, initialEvent: initialEvent), "udp"));
             }
-            else if (opts.Event == "completed")
+            else
             {
-                // A connected UDP tracker announces on its own loop; "completed" was never sent to it. ("stopped" is
-                // sent by UdpTrackerClient.StopAsync when Discovery disposes it, so it is not repeated here.)
-                var completed = opts;
-                tasks.Add(AnnounceWithIsolation(() => t.AnnounceAsync(InfoHash, t.CurrentPort, completed.Uploaded,
-                    completed.Downloaded, completed.Left, UdpTrackerClient.AnnounceEvent.Completed), "udp"));
+                // Explicit state transitions (paused, resumed, completed) must reach
+                // an already-connected UDP tracker as well as its periodic timer.
+                var current = opts;
+                tasks.Add(AnnounceWithIsolation(() => t.AnnounceAsync(InfoHash,
+                    _lastAdvertisedPort > 0 ? _lastAdvertisedPort : 6881,
+                    current.Uploaded, current.Downloaded, current.Left,
+                    UdpTrackerClient.ParseEvent(current.Event)), "udp"));
             }
         }
 
@@ -201,13 +244,17 @@ public class Discovery : IAsyncDisposable
     /// <summary>Announce completion to all trackers.</summary>
     public async Task CompleteAsync()
     {
-        await AnnounceAsync(new AnnounceOptions { Event = "completed" });
+        var opts = PeriodicOptions(_currentStats?.Invoke() ?? _lastOptions);
+        opts.Event = "completed";
+        await AnnounceAsync(opts);
     }
 
     /// <summary>Announce stopped to all trackers.</summary>
     public async Task StopAsync()
     {
-        await AnnounceAsync(new AnnounceOptions { Event = "stopped" });
+        var opts = PeriodicOptions(_currentStats?.Invoke() ?? _lastOptions);
+        opts.Event = "stopped";
+        await AnnounceAsync(opts);
     }
 
     // ========================

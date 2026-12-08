@@ -211,6 +211,7 @@ public class WebSocketTracker : IAsyncDisposable
             // historically meant "don't send" but opts.Left is always >= 0 in practice.
             Left = opts.Left >= 0 ? opts.Left : null,
         };
+        var infoHashHex = Convert.ToHexString(infoHash).ToLowerInvariant();
         await _signal.AnnounceAsync(room, signalingOpts).ConfigureAwait(false);
     }
 
@@ -474,4 +475,6 @@ public class TrackerUpdate
     public string AnnounceUrl { get; set; } = "";
     public int Complete { get; set; }
     public int Incomplete { get; set; }
+    /// <summary>BEP 21 active downloaders, when the tracker provides the optional count.</summary>
+    public int? Downloaders { get; set; }
 }

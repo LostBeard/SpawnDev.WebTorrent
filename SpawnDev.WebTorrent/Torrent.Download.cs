@@ -105,12 +105,105 @@ public partial class Torrent
 
     public string Strategy { get; set; } = "rarest";  // JS default is "sequential" but rarest is correct for interop
     public bool Done { get; set; }
+    private int _onDoneRaised;
+    internal void MarkCompletionNotificationRaised() => Interlocked.Exchange(ref _onDoneRaised, 1);
     public bool Ready { get; set; }
     public bool[] Bitfield { get; set; } = Array.Empty<bool>();
 
     private RarityMap? _rarityMap;
     private Selections _selections = new();
     private System.Collections.Concurrent.ConcurrentDictionary<int, bool> _critical = new();
+    private readonly object _completionLock = new();
+    private int _verifiedPieceCount;
+    private readonly HashSet<int> _selectedPieceIndices = new();
+    private int[] _selectedPieceRefCounts = Array.Empty<int>();
+    private int _selectedVerifiedPieceCount;
+    private int _criticalMissingCount;
+
+    internal void RebuildCompletionAccounting()
+    {
+        lock (_completionLock)
+        {
+            _verifiedPieceCount = Bitfield.Count(have => have);
+            RebuildSelectedPieceAccountingCore();
+            _criticalMissingCount = _critical.Keys.Count(i => i >= 0 && i < Bitfield.Length && !Bitfield[i]);
+        }
+    }
+
+    private void RefreshSelectedPieceAccounting()
+    {
+        lock (_completionLock)
+            RebuildSelectedPieceAccountingCore();
+    }
+
+    private void RebuildSelectedPieceAccountingCore()
+    {
+        _selectedPieceIndices.Clear();
+        _selectedPieceRefCounts = new int[Bitfield.Length];
+        foreach (var selection in _selections.ToArray())
+        {
+            int from = Math.Max(0, selection.From);
+            int to = Math.Min(Bitfield.Length - 1, selection.To);
+            for (int i = from; i <= to; i++)
+            {
+                if (_selectedPieceRefCounts[i]++ == 0)
+                    _selectedPieceIndices.Add(i);
+            }
+        }
+        _selectedVerifiedPieceCount = _selectedPieceIndices.Count(i => Bitfield[i]);
+    }
+
+    // Stream selections are range-based and may be added/removed for every media read.
+    // Keep their accounting proportional to the changed range rather than rebuilding
+    // the set of all selected pieces for the entire torrent on each request.
+    private void AddStreamSelectionAccounting(int from, int to)
+    {
+        from = Math.Max(0, from);
+        to = Math.Min(Bitfield.Length - 1, to);
+        for (int i = from; i <= to; i++)
+        {
+            if (_selectedPieceRefCounts[i]++ == 0)
+            {
+                _selectedPieceIndices.Add(i);
+                if (Bitfield[i]) _selectedVerifiedPieceCount++;
+            }
+        }
+    }
+
+    private void RemoveStreamSelectionAccounting(int from, int to)
+    {
+        from = Math.Max(0, from);
+        to = Math.Min(Bitfield.Length - 1, to);
+        for (int i = from; i <= to; i++)
+        {
+            if (_selectedPieceRefCounts[i] <= 0) continue;
+            if (--_selectedPieceRefCounts[i] == 0)
+            {
+                _selectedPieceIndices.Remove(i);
+                if (Bitfield[i]) _selectedVerifiedPieceCount--;
+            }
+        }
+    }
+
+    private void SetPieceVerified(int index, bool verified)
+    {
+        lock (_completionLock)
+        {
+            if (index < 0 || index >= Bitfield.Length || Bitfield[index] == verified) return;
+            Bitfield[index] = verified;
+            _verifiedPieceCount += verified ? 1 : -1;
+            if (_selectedPieceIndices.Contains(index))
+                _selectedVerifiedPieceCount += verified ? 1 : -1;
+            if (_critical.ContainsKey(index))
+                _criticalMissingCount += verified ? -1 : 1;
+        }
+    }
+
+    private (int verified, int selectedVerified, int selectedCount, int criticalMissing) CompletionSnapshot()
+    {
+        lock (_completionLock)
+            return (_verifiedPieceCount, _selectedVerifiedPieceCount, _selectedPieceIndices.Count, _criticalMissingCount);
+    }
     // ConcurrentDictionary: written from RequestBlock + the wire-request callbacks, which on the
     // multi-threaded desktop runtime run concurrently (same reason MemoryChunkStore is concurrent). Entries
     // are removed on piece completion (below) — previously they were NEVER removed, so this grew O(pieces)
@@ -283,7 +376,7 @@ public partial class Torrent
                     }
 
                     Pieces[index] = new Piece(0); // mark as done (length 0 = flushed)
-                    Bitfield[index] = true;
+                    SetPieceVerified(index, true);
                     _reservations.TryRemove(index, out _);  // piece done — drop its reservation array (leak fix)
                     if (index == PieceCount - 1) LastCompletionNote = $"p{index} OK len={buf.Length}";
 
@@ -520,7 +613,7 @@ public partial class Torrent
                 return;
             }
             Pieces[p] = new Piece(0);                                             // mark done (length 0 = flushed)
-            Bitfield[p] = true;
+            SetPieceVerified(p, true);
             _reservations.TryRemove(p, out _);
             ZeroCopyPiecesVerified++;
             foreach (var w in Wires.ToArray()) _ = w.Have(p);
@@ -960,6 +1053,7 @@ public partial class Torrent
     /// </summary>
     public void OnWireWithMetadata(Wire wire)
     {
+        if (wire.Type != "webSeed") _ = wire.SetUploadOnlyAsync(StablePartialSeed);
         wire.SetTimeout(PieceTimeoutMs);
 
         // Send our bitfield (or HaveNone if empty)
@@ -1058,26 +1152,18 @@ public partial class Torrent
 
     private void CheckDone()
     {
-        if (Done) return;
+        if (Done)
+        {
+            UpdatePartialSeedState();
+            return;
+        }
 
-        bool allDone;
-        if (_selections.Length > 0)
-        {
-            // BEP 53 / partial selection: "done" means all selected pieces are downloaded
-            allDone = true;
-            foreach (var sel in _selections.ToArray())
-            {
-                for (int i = sel.From; i <= sel.To && i < Bitfield.Length; i++)
-                {
-                    if (!Bitfield[i]) { allDone = false; break; }
-                }
-                if (!allDone) break;
-            }
-        }
-        else
-        {
-            allDone = Bitfield.All(b => b);
-        }
+        // Counters are maintained as pieces change and rebuilt only when metadata,
+        // the bitfield or selections are replaced. Completion is O(1) per piece.
+        var completion = CompletionSnapshot();
+        bool allDone = _selections.Length > 0
+            ? completion.selectedCount > 0 && completion.selectedVerified == completion.selectedCount
+            : Bitfield.Length > 0 && completion.verified == Bitfield.Length;
 
         if (allDone)
         {
@@ -1085,18 +1171,20 @@ public partial class Torrent
             // Lazy-Hash: once the WHOLE file is present every piece hash has been computed, so finalize the real
             // infohash BEFORE OnDone fires (consumers then see an identified, seedable torrent). Requires ALL
             // pieces (not just a selected subset) so the computed info dict is complete.
-            bool wholeTorrent = Bitfield.All(b => b);
+            bool wholeTorrent = completion.verified == Bitfield.Length;
             if (LazyHash && wholeTorrent) FinalizeLazyHash();
             // Tell the trackers (before, every WebSocket re-announce repeated the "started" left forever, so a
             // finished download stayed a leecher in the swarm stats). Only for the WHOLE torrent, not a selection.
             if (wholeTorrent) AnnounceCompletedOnce();
-            OnDone?.Invoke();
+            if (Interlocked.Exchange(ref _onDoneRaised, 1) == 0)
+                OnDone?.Invoke();
             OnIdle?.Invoke();
             // AFTER the events, never before: the unpack moves the whole torrent (~2.9 s/GB measured), and
             // holding OnDone for that would make completion look like a stall. Reads are correct either
             // way - the store serves from piece files until the unpack finishes.
             StartUnpackIfNeeded();
         }
+        UpdatePartialSeedState();
     }
 
     // ========================

@@ -67,10 +67,11 @@ public class HttpTracker : IAsyncDisposable
         if (_trackerId != null)
             sb.Append("&trackerid=").Append(HttpUtility.UrlEncode(_trackerId));
 
+        var requestUrl = sb.ToString();
         try
         {
             using var cts = new CancellationTokenSource(RequestTimeout);
-            var response = await _http.GetByteArrayAsync(sb.ToString(), cts.Token);
+            var response = await _http.GetByteArrayAsync(requestUrl, cts.Token);
             ParseAnnounceResponse(response);
         }
         catch (Exception ex)
@@ -136,7 +137,12 @@ public class HttpTracker : IAsyncDisposable
             // Stats
             var complete = dict.TryGetValue("complete", out var cObj) && cObj is long c ? (int)c : 0;
             var incomplete = dict.TryGetValue("incomplete", out var iObj) && iObj is long ic ? (int)ic : 0;
-            OnUpdate?.Invoke(new TrackerUpdate { AnnounceUrl = AnnounceUrl, Complete = complete, Incomplete = incomplete });
+            int? downloaders = dict.TryGetValue("downloaders", out var dObj) && dObj is long dc ? (int)dc : null;
+            OnUpdate?.Invoke(new TrackerUpdate
+            {
+                AnnounceUrl = AnnounceUrl, Complete = complete, Incomplete = incomplete,
+                Downloaders = downloaders
+            });
         }
         catch (Exception ex)
         {

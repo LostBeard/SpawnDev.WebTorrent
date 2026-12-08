@@ -32,6 +32,7 @@ public class UdpTrackerClient : IAsyncDisposable
     public int CurrentPort => _currentPort;
     private int _announceIntervalSecs = 1800;
     private CancellationTokenSource? _reAnnounceCts;
+    private int _stopStarted;
 
     public bool IsConnected => _udp != null && _connectionExpiry > DateTime.UtcNow;
 
@@ -57,8 +58,9 @@ public class UdpTrackerClient : IAsyncDisposable
 
     /// <param name="stats">The torrent's current uploaded / downloaded / left (left &lt; 0 = unknown), read for every
     /// announce this client sends on its own (start, periodic, stop). Null = 0 / 0 / unknown.</param>
-    public async Task StartAsync(byte[] infoHash, int port, CancellationToken ct = default, Func<AnnounceOptions>? stats = null)
+    public async Task StartAsync(byte[] infoHash, int port, CancellationToken ct = default, Func<AnnounceOptions>? stats = null, AnnounceEvent? initialEvent = null)
     {
+        Interlocked.Exchange(ref _stopStarted, 0);
         _stats = stats;
         if (OperatingSystem.IsBrowser()) return; // UDP not available in browser
 
@@ -75,7 +77,8 @@ public class UdpTrackerClient : IAsyncDisposable
             if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[UDPTracker] Connected to {_host}:{_port}, announcing...");
             // left=-1 means unknown size (magnet). Trackers treat this as a leecher, not a seeder.
             var s = _stats?.Invoke();
-            await AnnounceAsync(infoHash, port, s?.Uploaded ?? 0, s?.Downloaded ?? 0, s?.Left ?? -1, AnnounceEvent.Started, ct);
+            var eventToSend = initialEvent ?? (s?.Event == "paused" ? AnnounceEvent.Paused : AnnounceEvent.Started);
+            await AnnounceAsync(infoHash, port, s?.Uploaded ?? 0, s?.Downloaded ?? 0, s?.Left ?? -1, eventToSend, ct);
             if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[UDPTracker] Announced to {_host}:{_port}");
 
             _reAnnounceCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -98,7 +101,8 @@ public class UdpTrackerClient : IAsyncDisposable
                 if (_currentInfoHash != null && _udp != null)
                 {
                     var s = _stats?.Invoke();
-                    await AnnounceAsync(_currentInfoHash, _currentPort, s?.Uploaded ?? 0, s?.Downloaded ?? 0, s?.Left ?? -1, AnnounceEvent.None, ct);
+                    var announceEvent = s?.Event == "paused" ? AnnounceEvent.Paused : AnnounceEvent.None;
+                    await AnnounceAsync(_currentInfoHash, _currentPort, s?.Uploaded ?? 0, s?.Downloaded ?? 0, s?.Left ?? -1, announceEvent, ct);
                 }
             }
         }
@@ -168,14 +172,7 @@ public class UdpTrackerClient : IAsyncDisposable
 
         var transactionId = RandomNumberGenerator.GetInt32(int.MaxValue);
 
-        int eventInt = announceEvent switch
-        {
-            AnnounceEvent.None => 0,
-            AnnounceEvent.Completed => 1,
-            AnnounceEvent.Started => 2,
-            AnnounceEvent.Stopped => 3,
-            _ => 0,
-        };
+        int eventInt = ToWireEventCode(announceEvent);
 
         var request = new byte[98];
         WriteInt64BE(request, 0, _connectionId);
@@ -238,6 +235,7 @@ public class UdpTrackerClient : IAsyncDisposable
 
     public async Task StopAsync()
     {
+        if (Interlocked.Exchange(ref _stopStarted, 1) != 0) return;
         _reAnnounceCts?.Cancel();
 
         if (_udp != null && _currentInfoHash != null && _connectionExpiry > DateTime.UtcNow)
@@ -293,5 +291,24 @@ public class UdpTrackerClient : IAsyncDisposable
            ((long)buf[offset + 3] << 32) | ((long)buf[offset + 4] << 24) | ((long)buf[offset + 5] << 16) |
            ((long)buf[offset + 6] << 8) | buf[offset + 7];
 
-    public enum AnnounceEvent { None, Completed, Started, Stopped }
+    public static AnnounceEvent ParseEvent(string? value) => value switch
+    {
+        "completed" => AnnounceEvent.Completed,
+        "started" => AnnounceEvent.Started,
+        "stopped" => AnnounceEvent.Stopped,
+        "paused" => AnnounceEvent.Paused,
+        _ => AnnounceEvent.None,
+    };
+
+    public static int ToWireEventCode(AnnounceEvent value) => value switch
+    {
+        AnnounceEvent.None => 0,
+        AnnounceEvent.Completed => 1,
+        AnnounceEvent.Started => 2,
+        AnnounceEvent.Stopped => 3,
+        AnnounceEvent.Paused => 4, // libtorrent-compatible BEP 21 extension
+        _ => 0,
+    };
+
+    public enum AnnounceEvent { None, Completed, Started, Stopped, Paused }
 }

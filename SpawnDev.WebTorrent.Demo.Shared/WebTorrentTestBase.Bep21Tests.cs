@@ -20,34 +20,6 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod]
-    public async Task Bep21_MigratedPiecesUpdateCompletionAccounting()
-    {
-        var torrent = new Torrent
-        {
-            Bitfield = new[] { false, false },
-            Pieces = new[] { new Piece(1), new Piece(1) }
-        };
-        int doneEvents = 0;
-        torrent.OnDone += () => doneEvents++;
-
-        var markMigrated = typeof(Torrent).GetMethod(
-            "MarkMigratedPiece",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-            ?? throw new Exception("Migration bookkeeping method was not found");
-        markMigrated.Invoke(torrent, new object[] { 0 });
-        markMigrated.Invoke(torrent, new object[] { 1 });
-
-        var checkDone = typeof(Torrent).GetMethod(
-            "CheckDone",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-            ?? throw new Exception("Completion check was not found");
-        checkDone.Invoke(torrent, null);
-
-        if (!torrent.Done || doneEvents != 1)
-            throw new Exception("Migrated pieces must update completion counters and complete the torrent");
-    }
-
-    [TestMethod]
     public async Task Bep21_TrackerResponse_DownloadersOptional()
     {
         var resp = new TrackerAnnounceResponse { Complete = 2, Incomplete = 4 };
@@ -64,7 +36,8 @@ public abstract partial class WebTorrentTestBase
     {
         // TcpPeer is desktop-only. The same shared suite runs in the browser,
         // where WebRTC is covered by the browser-specific peer tests.
-        if (OperatingSystem.IsBrowser()) return;
+        if (OperatingSystem.IsBrowser())
+            throw new UnsupportedTestException("TcpPeer is desktop-only (raw TCP sockets)");
 
         const int pieceLength = 16 * 1024;
         byte[] data = new byte[pieceLength * 2 + 731];

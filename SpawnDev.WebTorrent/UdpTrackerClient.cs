@@ -291,6 +291,7 @@ public class UdpTrackerClient : IAsyncDisposable
            ((long)buf[offset + 3] << 32) | ((long)buf[offset + 4] << 24) | ((long)buf[offset + 5] << 16) |
            ((long)buf[offset + 6] << 8) | buf[offset + 7];
 
+    /// <summary>Maps an announce event name ("started", "completed", "stopped", "paused") to <see cref="AnnounceEvent"/>; anything else is <see cref="AnnounceEvent.None"/>.</summary>
     public static AnnounceEvent ParseEvent(string? value) => value switch
     {
         "completed" => AnnounceEvent.Completed,
@@ -300,6 +301,7 @@ public class UdpTrackerClient : IAsyncDisposable
         _ => AnnounceEvent.None,
     };
 
+    /// <summary>The BEP 15 announce event code: none 0, completed 1, started 2, stopped 3, and paused 4 (the BEP 21 extension libtorrent uses).</summary>
     public static int ToWireEventCode(AnnounceEvent value) => value switch
     {
         AnnounceEvent.None => 0,
@@ -310,5 +312,6 @@ public class UdpTrackerClient : IAsyncDisposable
         _ => 0,
     };
 
+    /// <summary>A UDP tracker announce event (BEP 15, plus BEP 21 paused).</summary>
     public enum AnnounceEvent { None, Completed, Started, Stopped, Paused }
 }

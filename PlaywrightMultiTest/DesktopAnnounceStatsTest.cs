@@ -85,38 +85,6 @@ public class DesktopAnnounceStatsTest
         Assert.That(leechers, Is.EqualTo(0));
     }
 
-
-
-    [Test]
-    public async Task Bep21_MagnetWithoutMetadataAnnouncesUnknownRemainingBytes()
-    {
-        var torrent = new Torrent { InfoHash = new string('a', 40) };
-        Assert.That(torrent.CurrentAnnounceOptions().Left, Is.EqualTo(-1));
-    }
-
-    [Test]
-    public async Task Bep21_MigratedPiecesUpdateCompletionAccounting()
-    {
-        var torrent = new Torrent
-        {
-            Bitfield = new[] { false, false },
-            Pieces = new[] { new Piece(1), new Piece(1) }
-        };
-        int doneEvents = 0;
-        torrent.OnDone += () => doneEvents++;
-        var markMigrated = typeof(Torrent).GetMethod(
-            "MarkMigratedPiece",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        markMigrated.Invoke(torrent, new object[] { 0 });
-        markMigrated.Invoke(torrent, new object[] { 1 });
-        var checkDone = typeof(Torrent).GetMethod(
-            "CheckDone",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        checkDone.Invoke(torrent, null);
-        Assert.That(torrent.Done, Is.True);
-        Assert.That(doneEvents, Is.EqualTo(1));
-    }
-
     [Test]
     public async Task Bep21_StreamSelectionAccountingIsIncremental()
     {

@@ -211,7 +211,6 @@ public class WebSocketTracker : IAsyncDisposable
             // historically meant "don't send" but opts.Left is always >= 0 in practice.
             Left = opts.Left >= 0 ? opts.Left : null,
         };
-        var infoHashHex = Convert.ToHexString(infoHash).ToLowerInvariant();
         await _signal.AnnounceAsync(room, signalingOpts).ConfigureAwait(false);
     }
 

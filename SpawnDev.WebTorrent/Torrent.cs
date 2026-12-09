@@ -258,7 +258,6 @@ public partial class Torrent : IAsyncDisposable
         {
             if (current == _lastPartialSeed)
             {
-                if (_pendingPartialSeed.HasValue)
                 _pendingPartialSeed = null;
                 _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
                 return;
@@ -287,16 +286,12 @@ public partial class Torrent : IAsyncDisposable
             {
                 return;
             }
-            var pending = _pendingPartialSeed;
             var previous = _lastPartialSeed;
             _pendingPartialSeed = null;
             if (current != previous)
             {
                 _lastPartialSeed = current;
                 nextState = current;
-            }
-            else
-            {
             }
             _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
         }

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **BEP 21 partial seeding** (PR #1, by jasminsehic, merged 19e8e85). A torrent whose selected files are all verified, but
+  which does not have the whole torrent, is a partial seed (`Torrent.IsPartialSeed`): it announces `event=paused` with the
+  torrent-wide `left` (HTTP, WebSocket, and UDP event 4 as libtorrent does), sets `upload_only=1` in the BEP 10 extended
+  handshake (`Wire.SetUploadOnlyAsync`, re-sent live when it changes), and keeps uploading. Transitions are debounced (5 s) so
+  streaming reads do not flap it. Completion is tracked with counters as pieces are verified (O(1) per piece; stream-range
+  selections update only their own range). `OnDone` fires again when a later selection completes, as in JS WebTorrent.
+  `TrackerUpdate.Downloaders` / `TrackerAnnounceResponse.Downloaders` carry the tracker's optional BEP 21 count.
+  `Torrent.CurrentAnnounceStats` is replaced by `Torrent.CurrentAnnounceOptions()` (left stays -1 before metadata).
+  A connected UDP tracker gets every event (paused, completed), and `stopped` exactly once.
+- Tests: shared `Bep21_*` (both lanes) and `DesktopAnnounceStatsTest` BEP 21 cases (real HTTP, UDP and WebSocket trackers, real
+  TCP and WebRTC peers). Red-checked (Seven, 2026-12-08): left=-1, OnDone re-fire and single UDP stopped each fail with their fix
+  reverted.
+- Follow-up (Seven): removed `Torrent.MigrateStorageLayoutAsync`'s direct `AsyncFSFileStore` migration branch. It was unreachable
+  since 5875487 (a ContentFiles torrent is always on `ChunkThenContentStore`, whose piece root is the piece layout's root, so an
+  existing piece cache is unpacked instead); the reflection test for it went with it. The browser lane now reports
+  `Bep21_RealTcpPeers_TransferDataAndToggleUploadOnly` as unsupported instead of passing it empty; duplicate desktop copies of
+  two shared tests removed; tidy-ups and doc comments.
+
 ## 4.2.13 - trackers see what this client really has; on SpawnDev.RTC 2.5.12
 
 Found reviewing PR #1 (BEP 21 partial seeding, by jasminsehic; not merged, see the PR for why). Checked against our code and against a real tracker (SpawnDev.RTC.Server, the hub's):

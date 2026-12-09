@@ -180,6 +180,138 @@ public partial class Torrent : IAsyncDisposable
     public int LastPieceLength { get; set; }
     public long Length { get; set; }
     public bool Paused { get; set; }
+
+    /// <summary>This torrent has verified pieces, but no currently selected or
+    /// on-demand pieces remain to download. It stays connected and continues uploading.</summary>
+    public bool IsPartialSeed
+    {
+        get
+        {
+            var completion = CompletionSnapshot();
+            return HasMetadata && !Paused && !Destroyed && Bitfield.Length > 0
+                && completion.verified > 0 && completion.verified < Bitfield.Length
+                && (_selections.Length == 0 ? _deselect : completion.selectedVerified == completion.selectedCount)
+                && completion.criticalMissing == 0;
+        }
+    }
+
+    /// <summary>Current tracker counters. Left is based on torrent-wide verified bytes,
+    /// not the currently selected files.</summary>
+    private long VerifiedBytes
+    {
+        get
+        {
+            lock (_completionLock)
+            {
+                long total = 0;
+                for (int i = 0; i < Bitfield.Length; i++)
+                {
+                    if (!Bitfield[i]) continue;
+                    total += i < _pieceLengths.Length
+                        ? _pieceLengths[i]
+                        : (i == Bitfield.Length - 1 ? LastPieceLength : PieceLength);
+                }
+                return Math.Min(total, Length);
+            }
+        }
+    }
+
+    private bool StablePartialSeed
+    {
+        get
+        {
+            bool value;
+            lock (_partialSeedLock) value = _lastPartialSeed;
+            return value;
+        }
+    }
+
+    /// <summary>
+    /// Builds the current tracker announce counters and event. The remaining byte count
+    /// is torrent-wide and remains unknown (<c>-1</c>) until metadata is available.
+    /// </summary>
+    public AnnounceOptions CurrentAnnounceOptions()
+    {
+        // Capture the stable state once so the announce event and counters use the
+        // same observation rather than racing across a concurrent state update.
+        var stable = StablePartialSeed;
+        var options = new AnnounceOptions
+        {
+            Event = stable ? "paused" : null,
+            Uploaded = UploadedTotal,
+            Downloaded = Downloaded,
+            Left = HasMetadata && Length > 0 ? Math.Max(0, Length - VerifiedBytes) : -1,
+            Port = _client?.AdvertisedTcpPort ?? 0
+        };
+        return options;
+    }
+
+    private readonly object _partialSeedLock = new();
+    private bool _lastPartialSeed;
+    private bool? _pendingPartialSeed;
+    private Timer? _partialSeedTimer;
+
+    private void UpdatePartialSeedState()
+    {
+        bool current = IsPartialSeed;
+        lock (_partialSeedLock)
+        {
+            if (current == _lastPartialSeed)
+            {
+                if (_pendingPartialSeed.HasValue)
+                _pendingPartialSeed = null;
+                _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                return;
+            }
+
+            if (_pendingPartialSeed == current) return;
+            _pendingPartialSeed = current;
+
+            if (_partialSeedTimer == null)
+                _partialSeedTimer = new Timer(_ =>
+                {
+                    FlushPartialSeedState();
+                }, null, TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
+            else
+                _partialSeedTimer.Change(TimeSpan.FromSeconds(5), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void FlushPartialSeedState()
+    {
+        bool current = IsPartialSeed;
+        bool? nextState = null;
+        lock (_partialSeedLock)
+        {
+            if (Destroyed)
+            {
+                return;
+            }
+            var pending = _pendingPartialSeed;
+            var previous = _lastPartialSeed;
+            _pendingPartialSeed = null;
+            if (current != previous)
+            {
+                _lastPartialSeed = current;
+                nextState = current;
+            }
+            else
+            {
+            }
+            _partialSeedTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        if (nextState.HasValue) ApplyPartialSeedState(nextState.Value);
+    }
+
+    private void ApplyPartialSeedState(bool partialSeed)
+    {
+        var options = CurrentAnnounceOptions();
+        foreach (var wire in Wires.ToArray())
+            if (wire.Type != "webSeed") _ = wire.SetUploadOnlyAsync(partialSeed);
+        if (_discovery != null && !Destroyed)
+            _ = _discovery.AnnounceAsync(options);
+    }
+
     public bool Destroyed { get; private set; }
     public string? MagnetUri { get; set; }
 
@@ -224,7 +356,9 @@ public partial class Torrent : IAsyncDisposable
             for (int i = 0; i < Pieces.Length; i++)
             {
                 if (i < Bitfield.Length && Bitfield[i])
-                    dl += (i == Pieces.Length - 1) ? LastPieceLength : PieceLength;
+                    dl += i < _pieceLengths.Length
+                        ? _pieceLengths[i]
+                        : (i == Pieces.Length - 1 ? LastPieceLength : PieceLength);
                 else if (Pieces[i] != null && Pieces[i].Length > 0)
                     dl += Pieces[i].Length - Pieces[i].Missing;
             }
@@ -865,6 +999,8 @@ public partial class Torrent : IAsyncDisposable
             UpdateWires();
         }
 
+        RebuildCompletionAccounting();
+
         // BEP 27: Propagate IsPrivate to PEX extensions on wires that connected
         // before metadata arrived (magnet link flow: peers connect during ut_metadata fetch,
         // IsPrivate isn't known until info dict is parsed)
@@ -1004,19 +1140,6 @@ public partial class Torrent : IAsyncDisposable
     // DISCOVERY
     // ========================
 
-    /// <summary>
-    /// uploaded / downloaded / left for a tracker announce, read fresh for every announce (periodic ones included).
-    /// left is the bytes still to download; -1 (unknown) before the metadata arrives, so a magnet that has not
-    /// resolved yet is never reported as a seed.
-    /// </summary>
-    internal AnnounceOptions CurrentAnnounceStats() => new()
-    {
-        Uploaded = UploadedTotal,
-        Downloaded = Downloaded,
-        Left = HasMetadata && Length > 0 ? Math.Max(Length - Downloaded, 0) : -1,
-        Port = _client?.AdvertisedTcpPort ?? 0,
-    };
-
     // "completed" goes to the trackers once, when a download that STARTED incomplete finishes the whole torrent
     // (BEP 3). A torrent that was already complete when it started (a seed) never sends it.
     private bool _startedIncomplete;
@@ -1045,7 +1168,7 @@ public partial class Torrent : IAsyncDisposable
             (initiator) => { PeersAttempted++; return _client.CreatePeer(initiator); },
             _http!,
             requestTurnCredentials: _client.UseTrackerTurnCredentials,
-            currentStats: CurrentAnnounceStats
+            currentStats: CurrentAnnounceOptions
         );
         _client.RegisterTurnTrackers(_discovery.WebSocketTrackers);
 
@@ -1055,9 +1178,15 @@ public partial class Torrent : IAsyncDisposable
         _discovery.OnTrackerUpdate += (update) => TrackerStats[update.AnnounceUrl] = update;
 
         // Advertise our TCP listener port to mainline trackers so other clients can dial us in (0 if no advertising
-        // enabled / no listener bound). uploaded / downloaded / left come from CurrentAnnounceStats.
-        var started = CurrentAnnounceStats();
-        started.Event = "started";
+        // enabled / no listener bound). Uploaded / downloaded / left come from CurrentAnnounceOptions.
+        // Initialize the cached partial-seed state before the first announce.
+        var discoveryPartialSeed = IsPartialSeed;
+        lock (_partialSeedLock)
+        {
+            _lastPartialSeed = discoveryPartialSeed;
+        }
+        var started = CurrentAnnounceOptions();
+        if (!IsPartialSeed) started.Event = "started";
         _startedIncomplete = started.Left != 0;
         _ = _discovery.AnnounceAsync(started);
 
@@ -1349,33 +1478,21 @@ public partial class Torrent : IAsyncDisposable
         {
             ct.ThrowIfCancellationRequested();
             var pieceData = await _store.GetAsync(i, ct: ct);
-            if (pieceData == null) { Bitfield[i] = false; continue; }
+            if (pieceData == null) { SetPieceVerified(i, false); continue; }
 
             // Verify via the MetaVersion-aware check (the same one the download path uses). The old inline
             // flat-SHA was WRONG for BEP 52 v2: a v2 piece hash is the Merkle root over 16 KiB leaves, not a
             // flat SHA of the whole piece — so every v2 piece (PieceLength > 16 KiB, the default for models)
             // failed and a rescan zeroed the entire bitfield → a full re-download.
-            Bitfield[i] = await VerifyPieceHashAsync(i, pieceData);
+            SetPieceVerified(i, await VerifyPieceHashAsync(i, pieceData));
         }
 
-        // BEP 53: When partial selection is active, "done" means all selected pieces verified
-        if (SelectedFileIndices != null && Files != null && SelectedFileIndices.Length > 0)
-        {
-            Done = true;
-            foreach (var fileIdx in SelectedFileIndices)
-            {
-                if (fileIdx < 0 || fileIdx >= Files.Length) continue;
-                for (int p = Files[fileIdx].StartPiece; p <= Files[fileIdx].EndPiece && p < Bitfield.Length; p++)
-                {
-                    if (!Bitfield[p]) { Done = false; break; }
-                }
-                if (!Done) break;
-            }
-        }
-        else
-        {
-            Done = Bitfield.All(b => b);
-        }
+        RebuildCompletionAccounting();
+        // BEP 53: when a file selection is active, Done means all selected pieces verified.
+        Done = SelectedFileIndices != null && Files != null && SelectedFileIndices.Length > 0
+            ? _selectedVerifiedPieceCount == _selectedPieceIndices.Count
+            : _verifiedPieceCount == Bitfield.Length;
+        UpdatePartialSeedState();
     }
 
     public void AddWebSeed(string url)
@@ -1460,7 +1577,7 @@ public partial class Torrent : IAsyncDisposable
         if (HasMetadata) OnWireWithMetadata(wire);
     }
 
-    /// <summary>Add a BEP 17 Hoffman-style HTTP seed. Uses ?info_hash=X&piece=N query format.</summary>
+    /// <summary>Add a BEP 17 Hoffman-style HTTP seed. Uses ?info_hash=X&amp;piece=N query format.</summary>
     public void AddHttpSeed(string seedUrl)
     {
         if (Destroyed || !HasMetadata || _http == null || string.IsNullOrEmpty(InfoHash)) return;
@@ -1550,7 +1667,25 @@ public partial class Torrent : IAsyncDisposable
         // isStreamSelection=true keeps this range a SEPARATE entry (not concatenated into the whole-file
         // selection), so its priority is preserved instead of smeared across every piece — required for a
         // streaming media player's small high-priority tail (moov) request to actually outrank the front.
-        _selections.Insert(new SelectionItem { From = start, To = end, Priority = priority, IsStreamSelection = isStreamSelection });
+        bool checkDone;
+        lock (_completionLock)
+        {
+            _selections.Insert(new SelectionItem { From = start, To = end, Priority = priority, IsStreamSelection = isStreamSelection });
+            if (isStreamSelection)
+                AddStreamSelectionAccounting(start, end);
+            else
+                RefreshSelectedPieceAccounting();
+            var completion = CompletionSnapshot();
+            if (completion.selectedVerified < completion.selectedCount ||
+                (_selections.Length == 0 && completion.verified < Bitfield.Length))
+            {
+                Done = false;
+                Interlocked.Exchange(ref _onDoneRaised, 0);
+            }
+            checkDone = !Done;
+        }
+        if (checkDone) CheckDone();
+        UpdatePartialSeedState();
         UpdateWires();
     }
 
@@ -1560,13 +1695,50 @@ public partial class Torrent : IAsyncDisposable
         // streaming priority range (added with isStreamSelection: true) is ONLY removed when this is passed
         // true. Default false preserves existing whole-file/regular Deselect callers. Re-run the picker so an
         // abandoned stream's pieces stop being prioritized.
-        _selections.Remove(new SelectionItem { From = start, To = end, IsStreamSelection = isStreamSelection });
+        bool checkDone;
+        lock (_completionLock)
+        {
+            bool hadSelection = !isStreamSelection || _selections.ToArray().Any(s =>
+                s.IsStreamSelection && s.From == start && s.To == end);
+            _selections.Remove(new SelectionItem { From = start, To = end, IsStreamSelection = isStreamSelection });
+            if (isStreamSelection)
+            {
+                if (hadSelection) RemoveStreamSelectionAccounting(start, end);
+            }
+            else
+            {
+                RefreshSelectedPieceAccounting();
+            }
+            var completion = CompletionSnapshot();
+            bool selectedWorkComplete = _selections.Length > 0
+                ? completion.selectedVerified == completion.selectedCount
+                : completion.verified == Bitfield.Length;
+            if (!selectedWorkComplete)
+            {
+                Done = false;
+                Interlocked.Exchange(ref _onDoneRaised, 0);
+            }
+            checkDone = selectedWorkComplete && !Done;
+        }
+        if (checkDone) CheckDone();
+        UpdatePartialSeedState();
         UpdateWires();
     }
 
     public void Critical(int start, int end)
     {
-        for (int i = start; i <= end; i++) _critical.TryAdd(i, true);
+        for (int i = start; i <= end; i++)
+        {
+            lock (_completionLock)
+            {
+                if (_critical.TryAdd(i, true) && i >= 0 && i < Bitfield.Length && !Bitfield[i])
+                {
+                    _criticalMissingCount++;
+                    Done = false;
+                }
+            }
+        }
+        UpdatePartialSeedState();
         // Kick the request loop immediately so read-awaited pieces are fetched now.
         // Real peers self-trigger requests from piece-completion / unchoke events, but a
         // read can mark a piece critical when nothing else is driving UpdateWires (a cold
@@ -1653,7 +1825,7 @@ public partial class Torrent : IAsyncDisposable
     {
         if (pieceIdx < 0 || pieceIdx >= Bitfield.Length) return false;
         if (!recovered.Add(pieceIdx)) return false;          // already given this piece its second chance
-        Bitfield[pieceIdx] = false;
+        SetPieceVerified(pieceIdx, false);
         Pieces[pieceIdx] = new Piece(pieceIdx == PieceCount - 1 ? LastPieceLength : PieceLength);
         Done = false;
         if (Paused) Resume();                                 // a restored torrent is paused; it has to fetch now
@@ -1730,7 +1902,12 @@ public partial class Torrent : IAsyncDisposable
                 // its prior read). Without the finally, ThrowIfCancellationRequested throws before this line and
                 // the piece leaks into _critical forever - the critical-first pass then burns every pass on stale
                 // pieces and the sort grows unbounded.
-                _critical.TryRemove(pieceIdx, out _);
+                lock (_completionLock)
+                {
+                    if (_critical.TryRemove(pieceIdx, out _) && !Bitfield[pieceIdx])
+                        _criticalMissingCount--;
+                }
+                UpdatePartialSeedState();
                 if (TraceEnsurePiece)
                     EnsureWaitMs += System.Diagnostics.Stopwatch.GetElapsedTime(_tw).TotalMilliseconds;
             }
@@ -1963,6 +2140,7 @@ public partial class Torrent : IAsyncDisposable
     public void Pause()
     {
         Paused = true;
+        UpdatePartialSeedState();
         // Choke all wires so peers stop sending blocks, cancel outstanding requests
         foreach (var wire in Wires.ToArray())
         {
@@ -1981,10 +2159,13 @@ public partial class Torrent : IAsyncDisposable
         // A torrent restored paused never ran SetMetadata's default-select (that's gated on !Paused), so it has no
         // selections and UpdateWires would request nothing. Select all remaining pieces now so resume actually
         // downloads. (No-op when already selected, deselect-mode, or complete.)
-        if (!_deselect && Pieces.Length > 0 && !Done && _selections.Length == 0)
+        if (!_deselect && Pieces.Length > 0 && CompletionSnapshot().verified < Bitfield.Length && _selections.Length == 0)
         {
             _selections.Insert(new SelectionItem { From = 0, To = Pieces.Length - 1, Priority = 0 });
+            Done = false;
         }
+        RefreshSelectedPieceAccounting();
+        UpdatePartialSeedState();
         UpdateWires();
         _ = PersistStateAsync();
     }
@@ -1997,7 +2178,11 @@ public partial class Torrent : IAsyncDisposable
     {
         if (Destroyed) return;
         Destroyed = true;
-
+        lock (_partialSeedLock)
+        {
+            _partialSeedTimer?.Dispose();
+            _partialSeedTimer = null;
+        }
         // 🔴 FLUSH THE CACHE BEFORE TEARING DOWN, or disposing ABANDONS it.
         //
         // Persistence is issued asynchronously when metadata arrives and again when a Lazy-Hash torrent

@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.13</Version>
-		<PackageReleaseNotes>v4.2.13 - Trackers see what this client really has: every announce (periodic ones included) carries the torrent's current uploaded/downloaded/left (re-announces sent left=0, a downloader was reported as a seed), and a finished download announces completed. On SpawnDev.RTC 2.5.12. See CHANGELOG.</PackageReleaseNotes>
+		<Version>4.2.14</Version>
+		<PackageReleaseNotes>v4.2.14: BEP 21 partial seeding (contributed by jasminsehic); on SpawnDev.RTC 2.5.15. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

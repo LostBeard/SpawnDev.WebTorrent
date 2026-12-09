@@ -85,6 +85,30 @@ public class DesktopAnnounceStatsTest
         Assert.That(leechers, Is.EqualTo(0));
     }
 
+    /// <summary>
+    /// A seed's FIRST announce must say it is a seed: <c>event=started</c> with <c>left=0</c>, on the tracker's wire.
+    /// Seeding used to start discovery before the pieces were stored, so the first announce carried left = the whole
+    /// length (a leecher), and over WebSocket only a lucky connect-time re-announce corrected it.
+    /// </summary>
+    [Test, CancelAfter(30000)]
+    public async Task Seeder_FirstAnnounce_IsStartedWithLeftZero()
+    {
+        await using var httpTracker = await RecordingHttpTracker.StartAsync();
+        var data = new byte[65536];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(data);
+        await using var client = new WebTorrentClient(Isolated());
+        await client.SeedAsync("seed-first-announce.bin", data,
+            new TorrentCreatorOptions { PieceLength = 16384, Trackers = new[] { httpTracker.AnnounceUrl } });
+
+        var until = DateTime.UtcNow.AddSeconds(10);
+        while (httpTracker.Requests.IsEmpty && DateTime.UtcNow < until) await Task.Delay(25);
+        Assert.That(httpTracker.Requests.TryPeek(out var first), Is.True, "the seed never announced to the tracker");
+        Console.WriteLine($"first announce: {first!.Query}");
+        Assert.That(first.Query, Does.Contain("event=started"));
+        Assert.That(first.Query, Does.Match("[?&]left=0(&|$)"),
+            "the seed's first announce did not report left=0: the tracker registered a seed as a leecher");
+    }
+
     [Test]
     public async Task Bep21_StreamSelectionAccountingIsIncremental()
     {

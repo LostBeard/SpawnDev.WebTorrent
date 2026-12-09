@@ -784,7 +784,8 @@ public class WebTorrentClient : IAsyncDisposable
                     // also means SetMetadata does not start a download, so the piece-presence check below can't race
                     // a re-fetch of already-cached pieces (the "it re-downloads on load" bug).
                     restoreOpts.Paused = true;
-                    torrent.InitFromMetadata(metadata, this, restoreOpts);
+                    // Discovery starts after the piece check below, so the first announce reports the cached pieces.
+                    torrent.InitFromMetadata(metadata, this, restoreOpts, startDiscovery: false);
 
                     // Add + notify FIRST so the torrent is visible on the cache page IMMEDIATELY. The piece check
                     // below is not instant for a multi-GB model, and doing it before Add left the torrent HIDDEN
@@ -811,6 +812,7 @@ public class WebTorrentClient : IAsyncDisposable
                             torrent.MarkCompletionNotificationRaised();
                         }
                     }
+                    torrent.StartDiscoveryWithLocalData();
                     if (VerboseLogging) Console.WriteLine($"[WebTorrentClient] Restored: {torrent.Name} ({torrent.CompletedPieces}/{torrent.PieceCount} pieces, paused)");
                 }
                 catch (Exception ex)
@@ -928,7 +930,8 @@ public class WebTorrentClient : IAsyncDisposable
     private async Task<Torrent> SeedFromMetadataAsync(TorrentMetadata metadata, byte[][] dataChunks, AddTorrentOptions addOpts)
     {
         var torrent = new Torrent();
-        torrent.InitFromMetadata(metadata, this, addOpts);
+        // Discovery starts in RegisterSeededAsync, once every piece is stored: the first announce must say "seed".
+        torrent.InitFromMetadata(metadata, this, addOpts, startDiscovery: false);
 
         // Write all pieces to the store
         var data = dataChunks[0]; // For single-file, this is the full data
@@ -975,7 +978,8 @@ public class WebTorrentClient : IAsyncDisposable
         if (Destroyed) throw new InvalidOperationException("Client is destroyed");
         var (_, metadata) = await TorrentCreator.CreateFromFilePathsAsync(torrentName, files, options, ct);
         var torrent = new Torrent();
-        torrent.InitFromMetadata(metadata, this, addOpts ?? new AddTorrentOptions());
+        // Discovery starts in RegisterSeededAsync, once every piece is stored: the first announce must say "seed".
+        torrent.InitFromMetadata(metadata, this, addOpts ?? new AddTorrentOptions(), startDiscovery: false);
 
         var lengths = files.Select(f => new FileInfo(f.fullPath).Length).ToArray();
         await using var pieces = new FilePieceReader(files.Select(f => f.fullPath).ToArray(), lengths, metadata.PieceLength);
@@ -1014,6 +1018,8 @@ public class WebTorrentClient : IAsyncDisposable
         torrent.OnReady += () => OnTorrentReady?.Invoke(torrent);
         OnAdd?.Invoke(torrent);
 
+        // Every piece is stored and Done is set, so the first announce is "started" with left 0: a seed.
+        torrent.StartDiscoveryWithLocalData();
         return torrent;
     }
 

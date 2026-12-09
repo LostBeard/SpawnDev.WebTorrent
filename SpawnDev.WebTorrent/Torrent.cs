@@ -625,6 +625,21 @@ public partial class Torrent : IAsyncDisposable
 
     /// <summary>Initialize torrent from parsed metadata.</summary>
     public void InitFromMetadata(TorrentMetadata metadata, WebTorrentClient client, AddTorrentOptions opts)
+        => InitFromMetadata(metadata, client, opts, startDiscovery: true);
+
+    /// <summary>
+    /// <paramref name="startDiscovery"/> false: the caller fills the bitfield from data it already holds (a seed, a
+    /// restored cache) and then calls <see cref="StartDiscoveryWithLocalData"/>, so the first announce reports what
+    /// this client really has.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 Starting discovery here, before the seed's pieces were stored, made every seed's first announce
+    /// <c>started</c> with left = the whole length: a seed registered as a LEECHER, and over WebSocket only a lucky
+    /// connect-time re-announce corrected it (SpawnDev.RTC.Server 2.5.13's per-announce seeder state made it visible:
+    /// <c>Downloader_IsASeederOnTheTracker_AfterItCompletes</c> saw 1 seeder of 2). It also set "started incomplete",
+    /// so the seed was treated as a download that had not finished.
+    /// </remarks>
+    internal void InitFromMetadata(TorrentMetadata metadata, WebTorrentClient client, AddTorrentOptions opts, bool startDiscovery)
     {
         _client = client;
         _http = client._http;
@@ -637,8 +652,15 @@ public partial class Torrent : IAsyncDisposable
 
         SetMetadata(metadata);
         StartRechoke();
-        StartDiscovery();
+        if (startDiscovery) StartDiscovery();
     }
+
+    /// <summary>Start tracker discovery once the bitfield holds the local data (see the internal
+    /// <see cref="InitFromMetadata(TorrentMetadata, WebTorrentClient, AddTorrentOptions, bool)"/>).</summary>
+    internal void StartDiscoveryWithLocalData() => StartDiscovery();
+
+    /// <summary>The options of this torrent's first tracker announce (null before discovery starts).</summary>
+    internal AnnounceOptions? FirstAnnounce { get; private set; }
 
     // ========================
     // MAGNET PARSING
@@ -1181,8 +1203,9 @@ public partial class Torrent : IAsyncDisposable
             _lastPartialSeed = discoveryPartialSeed;
         }
         var started = CurrentAnnounceOptions();
-        if (!IsPartialSeed) started.Event = "started";
+        if (!discoveryPartialSeed) started.Event = "started";
         _startedIncomplete = started.Left != 0;
+        FirstAnnounce = started;
         _ = _discovery.AnnounceAsync(started);
 
         // BEP 27: Private torrents MUST NOT use DHT, PEX, or LSD.

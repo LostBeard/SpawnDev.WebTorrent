@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 4.2.14 - BEP 21 partial seeding; seeds announce as seeds; on SpawnDev.RTC 2.5.15
+
+- Dependencies: SpawnDev.RTC / RTC.Server 2.5.12 -> 2.5.15 (2.5.13: the tracker and signaling client side of BEP 21: paused peers
+  stay in the swarm, per-announce seeder state, the `downloaders` count; 2.5.14: an announce whose offers took time sends the
+  newest stats, so it cannot undo a "completed"; 2.5.15: such an announce is dropped when the torrent was removed meanwhile, so a
+  removed torrent no longer reappears on the tracker).
+- Fix: **a seed's first announce said "leecher".** Every seed path (`SeedAsync`, `SeedFilesAsync`) and the cache restore started
+  discovery inside `InitFromMetadata`, BEFORE the pieces were stored or checked, so the first announce was `started` with
+  left = the whole length, and the torrent counted as "started incomplete". Over WebSocket only a connect-time re-announce that
+  happened to run after the data was in corrected it. Discovery now starts once the bitfield holds the local data. Found in this
+  release's gate on SpawnDev.RTC.Server 2.5.13 (`Downloader_IsASeederOnTheTracker_AfterItCompletes`: 1 seeder of 2, where 2.5.12's
+  sticky seeder flag had hidden it). Tests `Seeder_FirstAnnounce_IsStartedWithLeftZero` (real HTTP tracker, desktop) and
+  `Restore_CompleteTorrent_FirstAnnounceIsASeed` (OPFS restore, browser).
 
 - **BEP 21 partial seeding** (PR #1, by jasminsehic, merged 19e8e85). A torrent whose selected files are all verified, but
   which does not have the whole torrent, is a partial seed (`Torrent.IsPartialSeed`): it announces `event=paused` with the

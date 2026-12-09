@@ -19,6 +19,51 @@ public abstract partial class WebTorrentTestBase
         await Task.CompletedTask;
     }
 
+    /// <summary>
+    /// A torrent restored COMPLETE from the cache must announce as a seed on its first announce: discovery starts after
+    /// the piece check, not before it (it used to announce left = the whole length, a leecher, for every cached model).
+    /// Browser only (OPFS restore).
+    /// </summary>
+    [TestMethod(Timeout = 120000)]
+    public async Task Restore_CompleteTorrent_FirstAnnounceIsASeed()
+    {
+        var fs = Client.AsyncFileSystem
+            ?? throw new UnsupportedTestException("no AsyncFileSystem (desktop runtime) - restore from storage is browser-only");
+        var name = $"restore-first-announce-{Guid.NewGuid():N}.bin";
+        var data = MakeDeterministicData(100_000, seed: 2121);
+        string infoHash, persistKey;
+
+        var client1 = new WebTorrentClient(new WebTorrentClientOptions { AsyncFileSystem = fs, DefaultTrackers = Array.Empty<string>(), EnableDht = false, EnableLsd = false });
+        try
+        {
+            var seeded = await client1.SeedAsync(name, data);
+            if (seeded.FirstAnnounce?.Left != 0)
+                throw new Exception($"the seed's first announce reported left={seeded.FirstAnnounce?.Left} (expected 0)");
+            await seeded.WhenPersistedAsync();
+            infoHash = seeded.InfoHash;
+            persistKey = seeded.PersistKey;
+        }
+        finally { await client1.DisposeAsync(); }
+
+        var client2 = new WebTorrentClient(new WebTorrentClientOptions { AsyncFileSystem = fs, DefaultTrackers = Array.Empty<string>(), EnableDht = false, EnableLsd = false });
+        try
+        {
+            await client2.RestoreFromStorageAsync();
+            var restored = client2.Torrents.FirstOrDefault(t => string.Equals(t.InfoHash, infoHash, StringComparison.OrdinalIgnoreCase))
+                ?? throw new Exception($"the seeded torrent {infoHash} was not restored");
+            if (!restored.Done) throw new Exception($"restored {restored.CompletedPieces}/{restored.PieceCount} pieces, not complete");
+            var first = restored.FirstAnnounce ?? throw new Exception("the restored torrent never started discovery");
+            if (first.Left != 0 || first.Event != "started")
+                throw new Exception($"the restored complete torrent's first announce was event={first.Event} left={first.Left} (expected started, 0): it registered as a leecher");
+            await client2.RemoveAsync(restored);
+        }
+        finally
+        {
+            await client2.DisposeAsync();
+            await DropStoreDir($"webtorrent/{persistKey}");
+        }
+    }
+
     [TestMethod]
     public async Task Bep21_TrackerResponse_DownloadersOptional()
     {

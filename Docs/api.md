@@ -227,7 +227,9 @@ Represents a torrent in the client. Returned by `client.Add()` and `client.SeedA
 | `Length` | `long` | Total size in bytes (sum of all files) |
 | `Paused` | `bool` | Whether torrent is paused |
 | `Destroyed` | `bool` | Whether torrent has been destroyed |
-| `Done` | `bool` | Whether all pieces are downloaded |
+| `Done` | `bool` | Whether all selected pieces are downloaded (the whole torrent when nothing is selected) |
+| `IsPartialSeed` | `bool` | BEP 21: every selected piece is verified, the torrent is incomplete, and nothing critical is missing. The tracker announce becomes `event=paused` (debounced 5 s) and wires get `upload_only=1` |
+| `TrackerStats` | `Dictionary<string, TrackerUpdate>` | Latest swarm counts per tracker URL: `Complete`, `Incomplete`, and `Downloaders` (BEP 21, null when the tracker does not send it) |
 | `Ready` | `bool` | Whether metadata is available and store is ready |
 | `HasMetadata` | `bool` | Whether metadata has been resolved |
 | `Progress` | `double` | Download progress, 0.0 to 1.0 |
@@ -265,6 +267,10 @@ Represents a torrent in the client. Returned by `client.Add()` and `client.SeedA
 | `IsMutableTorrent` | `bool` | Whether this is a BEP 46 mutable torrent |
 
 ### Methods
+
+#### `CurrentAnnounceOptions()`
+
+The uploaded / downloaded / left and event this torrent sends to trackers right now. `left` is torrent-wide and `-1` (unknown) before the metadata arrives; the event is `"paused"` while the torrent is a partial seed (BEP 21).
 
 #### `Pause()`
 
@@ -328,7 +334,7 @@ Fire the `OnMutableUpdate` event (used by BEP 46 subscription system).
 | `OnInfoHash` | `Action` | Info hash determined (fires after magnet parse or metadata set, before `OnReady`) |
 | `OnDownload` | `Action<int>` | Bytes downloaded from a peer (bubbles from Wire -> Peer -> Torrent) |
 | `OnUpload` | `Action<int>` | Bytes uploaded to a peer (bubbles from Wire -> Peer -> Torrent) |
-| `OnDone` | `Action` | All pieces downloaded and verified |
+| `OnDone` | `Action` | All selected pieces downloaded and verified. Fires again when a later selection adds missing pieces and they complete (as JS WebTorrent does) |
 | `OnIdle` | `Action` | All selections complete, now seeding. Fires alongside `OnDone`. |
 | `OnNoPeers` | `Action<string>` | No peers found via source. Arg is source name: `"tracker"`, `"dht"`. Fires on a periodic timer. |
 | `OnWarning` | `Action<string>` | Non-fatal warning |
@@ -483,6 +489,10 @@ Send a BEP 10 extended message.
 #### `Use(IWireExtension extension)`
 
 Register a wire extension. Must be called before handshake.
+
+#### `SetUploadOnlyAsync(bool uploadOnly)`
+
+BEP 21: set `upload_only` in the BEP 10 extended handshake. If the handshake was already sent, a new extended handshake goes out (only when the value changes). `Torrent` calls it as it enters or leaves partial seeding.
 
 #### `GetExtension(string name)` / `GetExtension<T>()`
 

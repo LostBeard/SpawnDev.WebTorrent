@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.19</Version>
-		<PackageReleaseNotes>v4.2.19: a new downloader is served at once (no 10 s rechoke wait); a tracker without TURN no longer delays peers, re-announces or dispose; Torrent.Wires thread-safe (GetWires). Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.20</Version>
+		<PackageReleaseNotes>v4.2.20: desktop to browser 6-8x faster (SpawnDev.RTC 2.5.18 native backpressure event); a desktop peer no longer loses a browser's handshake. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

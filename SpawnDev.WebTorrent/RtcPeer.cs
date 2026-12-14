@@ -260,7 +260,7 @@ public class RtcPeer : SimplePeer
             _dcEverOpen = true;
             if (WebTorrentClient.VerboseLogging)
                 Console.WriteLine($"[RtcPeer] DataChannel OPEN label={channel.Label} initiator={Initiator}");
-            EmitConnect();
+            ConnectAndFlush();
             _openTcs?.TrySetResult(true);
         };
 
@@ -271,7 +271,7 @@ public class RtcPeer : SimplePeer
                 _firstRecvLogged = true;
                 Console.WriteLine($"[RtcPeer] First binary recv {data.Length} bytes");
             }
-            EmitData(data);
+            DeliverOrHold(data);
         };
 
         channel.OnStringMessage += msg =>
@@ -279,7 +279,7 @@ public class RtcPeer : SimplePeer
             if (WebTorrentClient.VerboseLogging)
                 Console.WriteLine($"[RtcPeer] String recv len={msg.Length}");
             // BitTorrent wire protocol is binary, but handle string messages gracefully
-            EmitData(System.Text.Encoding.UTF8.GetBytes(msg));
+            DeliverOrHold(System.Text.Encoding.UTF8.GetBytes(msg));
         };
 
         channel.OnClose += () =>
@@ -315,13 +315,47 @@ public class RtcPeer : SimplePeer
                 Console.WriteLine($"[RtcPeer] DataChannel was already OPEN at subscribe time — deferring EmitConnect");
             _ = Task.Run(() =>
             {
-                EmitConnect();
+                ConnectAndFlush();
                 _openTcs?.TrySetResult(true);
             });
         }
     }
 
     private bool _firstRecvLogged;
+
+    // 🔴 DATA BEFORE CONNECT WAS LOST. The responder's EmitConnect is deferred a tick (see above), and Peer subscribes to OnData
+    // only in its connect handler, so a message arriving in that gap went to no subscriber. The first message is the remote's
+    // BitTorrent handshake: the wire then parsed the NEXT message as the handshake (first byte not 19) and destroyed itself,
+    // while the remote, whose own handshake was accepted, kept the connection. Measured 2026-12-14: desktop seeder, browser
+    // downloader, "First binary recv 68 bytes" 1 ms before the deferred connect. Messages are now held until the connect has
+    // been emitted, then delivered in order.
+    private readonly object _deliveryLock = new();
+    private readonly Queue<byte[]> _heldData = new();
+    private bool _delivering;
+
+    private void DeliverOrHold(byte[] data)
+    {
+        lock (_deliveryLock)
+        {
+            if (!_delivering) { _heldData.Enqueue(data); return; }
+        }
+        EmitData(data);
+    }
+
+    private void ConnectAndFlush()
+    {
+        EmitConnect();
+        while (true)
+        {
+            byte[] next;
+            lock (_deliveryLock)
+            {
+                if (_heldData.Count == 0) { _delivering = true; return; }
+                next = _heldData.Dequeue();
+            }
+            EmitData(next);
+        }
+    }
 
     private void HandleIceCandidate(RTCIceCandidateInit candidate)
     {

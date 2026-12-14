@@ -92,10 +92,27 @@ public class DesktopSeeder : IAsyncDisposable
         var path = Path.Combine(wwwrootPath, "_test-desktop-seeder.json");
         File.WriteAllText(path, json);
         Console.Error.WriteLine($"[DesktopSeeder] Config written to: {path}");
+
+        // Live seeder-side stats beside it, rewritten every 500 ms: the browser test reads them after its download to check the
+        // SEEDER's view of the connection (a dropped first message only shows on this side).
+        var statsPath = Path.Combine(wwwrootPath, "_test-desktop-seeder-stats.json");
+        _statsTimer = new Timer(_ =>
+        {
+            try
+            {
+                var stats = JsonSerializer.Serialize(new { invalidHandshakes = _swarm?.InvalidHandshakes ?? -1, wires = _swarm?.Wires.Count ?? 0, uploaded = _swarm?.Uploaded ?? 0 });
+                var tmp = statsPath + ".tmp";
+                File.WriteAllText(tmp, stats);
+                File.Move(tmp, statsPath, overwrite: true);
+            }
+            catch { }
+        }, null, 0, 500);
     }
+    private Timer? _statsTimer;
 
     public async ValueTask DisposeAsync()
     {
+        if (_statsTimer != null) await _statsTimer.DisposeAsync();
         if (_swarm != null)
         {
             await _swarm.DisposeAsync();

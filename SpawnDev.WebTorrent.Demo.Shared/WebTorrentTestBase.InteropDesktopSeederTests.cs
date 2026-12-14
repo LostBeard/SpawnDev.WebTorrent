@@ -72,6 +72,18 @@ public abstract partial class WebTorrentTestBase
             for (int i = 0; i < dataLength; i++) expected[i] = (byte)((i * 7 + 13) % 256);
             if (!actual.SequenceEqual(expected))
                 throw new Exception("downloaded bytes did not match the desktop seeder's deterministic payload (corrupt/incomplete cross-platform transfer)");
+
+            // The SEEDER's view: no connection may have lost its first message. Before 4.2.20 the desktop responder dropped the
+            // browser's handshake when it arrived before its deferred connect, and destroyed that wire on the next message
+            // ("first byte not 19"), every time, while this side kept it. The seeder rewrites its stats every 500 ms.
+            await Task.Delay(1200);
+            string statsJson;
+            try { statsJson = await http.GetStringAsync($"_test-desktop-seeder-stats.json?t={DateTime.UtcNow.Ticks}"); }
+            catch (Exception ex) { throw new Exception($"desktop seeder stats not served: {ex.Message}"); }
+            using var statsDoc = System.Text.Json.JsonDocument.Parse(statsJson);
+            var invalid = statsDoc.RootElement.GetProperty("invalidHandshakes").GetInt32();
+            if (invalid != 0)
+                throw new Exception($"the desktop seeder dropped {invalid} connection(s) whose first bytes were not a BitTorrent handshake: a message was lost before its connect ({statsJson})");
         }
         finally
         {

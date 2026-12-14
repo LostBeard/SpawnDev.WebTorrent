@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.2.20 - desktop to browser 6-8x faster; a desktop peer no longer loses a browser's handshake
+
+Measured with a desktop seeder here and a headless Chrome downloading 128 MB on one machine (`Tools/BrowserStackWebTorrentProbe.cs`,
+local mode). Before: 1.4 MB/s, and runs that collapsed or stalled with bigger send buffers.
+
+- Fix: **a desktop responder lost the browser's BitTorrent handshake.** Its connect is emitted a tick late when the data channel is
+  already open on arrival, and Peer subscribes to data only in its connect handler, so a message in that gap went nowhere. The wire
+  then read the next message as the handshake ("first byte not 19") and destroyed itself, while the browser kept its side: a dead
+  connection the browser went on requesting from. `RtcPeer` now holds received messages until the connect has been emitted, then
+  delivers them in order. 1 such loss per connection before, 0 after; throughput doubled on its own. New `Torrent.InvalidHandshakes`
+  / `Wire.OnInvalidHandshake` count them; `Interop_DesktopSeeder_BrowserDownloadsAndVerifies` now requires the desktop seeder's
+  count to be 0 (red-checked: 82).
+- Performance: on **SpawnDev.RTC 2.5.18 / SpawnDev.SIPSorcery 10.0.21**, where a desktop data channel's `OnBufferedAmountLow` is
+  raised natively instead of polled every 20 ms. `RtcPeer.Send` waits on it at a 64 KB threshold: 128 MB desktop to Chrome went from
+  2.8 to 17.5-23.1 MB/s. (A larger threshold was measured too and is slower on the native event, 5.3-7.3 MB/s at 1 MB: it stays 64 KB.)
+- Dependencies: SpawnDev.RTC / RTC.Server 2.5.16 -> 2.5.18.
+
 ## 4.2.19 - a new downloader is served at once; trackers without TURN no longer slow anything down
 
 Found by timing the BrowserStack off-network runs and the demo: 20 s from opening a `?magnet=` link to the first byte.

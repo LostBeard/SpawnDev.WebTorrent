@@ -331,6 +331,15 @@ public partial class Torrent : IAsyncDisposable
     /// </remarks>
     public List<Wire> Wires { get; } = new();
 
+    /// <summary>
+    /// How many connections of this torrent were dropped because the remote's first bytes were not a BitTorrent handshake
+    /// (<see cref="Wire.OnInvalidHandshake"/>). Should stay 0 between SpawnDev peers: anything else means a connection lost its
+    /// first message.
+    /// </summary>
+    public int InvalidHandshakes => System.Threading.Volatile.Read(ref _invalidHandshakes);
+    private int _invalidHandshakes;
+    private void CountInvalidHandshakes(Wire wire) => wire.OnInvalidHandshake += _ => System.Threading.Interlocked.Increment(ref _invalidHandshakes);
+
     /// <summary>A snapshot of <see cref="Wires"/>, safe to enumerate while peers connect and disconnect.</summary>
     public Wire[] GetWires() { lock (Wires) return Wires.ToArray(); }
 
@@ -1324,6 +1333,7 @@ public partial class Torrent : IAsyncDisposable
                 }
 
                 lock (Wires) Wires.Add(peer.WireInstance);
+                CountInvalidHandshakes(peer.WireInstance);
 
                 // Bubble wire download/upload events → peer → torrent → client
                 peer.WireInstance.OnDownload += (bytes) =>
@@ -1594,6 +1604,7 @@ public partial class Torrent : IAsyncDisposable
 
         _webConns.Add(webConn);
         lock (Wires) Wires.Add(wire);
+        CountInvalidHandshakes(wire);
 
         // Set web seed wire state directly - bypass wire protocol handshake
         wire.PeerHasAll = true;
@@ -1676,6 +1687,7 @@ public partial class Torrent : IAsyncDisposable
 
         _webConns.Add(webConn);
         lock (Wires) Wires.Add(wire);
+        CountInvalidHandshakes(wire);
 
         wire.PeerHasAll = true;
         wire.PeerChoking = false;

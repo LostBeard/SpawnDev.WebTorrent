@@ -164,6 +164,13 @@ public class Wire : IAsyncDisposable
     public event Action? OnChoke;
     public event Action? OnUnchoke;
     public event Action? OnInterested;
+
+    /// <summary>
+    /// The remote's first bytes were not a BitTorrent handshake; the wire destroys itself right after. A connection whose first
+    /// message was lost arrives here (SpawnDev.WebTorrent 4.2.20 fixed one such loss in RtcPeer). Counted by
+    /// <see cref="Torrent.InvalidHandshakes"/>.
+    /// </summary>
+    public event Action<string>? OnInvalidHandshake;
     public event Action? OnUninterested;
     public event Action<int>? OnHave; // pieceIndex
     public event Action<byte[]>? OnBitfield; // raw bitfield bytes
@@ -763,6 +770,7 @@ public class Wire : IAsyncDisposable
             int pstrlen = buffer[0];
             if (pstrlen != 19)
             {
+                OnInvalidHandshake?.Invoke($"first byte {pstrlen}, expected 19");
                 Destroy();
                 return;
             }
@@ -775,6 +783,7 @@ public class Wire : IAsyncDisposable
         var protocol = Encoding.ASCII.GetString(handshake, 0, 19);
         if (protocol != "BitTorrent protocol")
         {
+            OnInvalidHandshake?.Invoke("protocol string is not \"BitTorrent protocol\"");
             Destroy();
             return;
         }

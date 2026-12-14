@@ -268,6 +268,36 @@ Both demos connect to the same trackers and can P2P with each other.
 
 See [Docs/bep-support.md](Docs/bep-support.md) for full details.
 
+## Tested with BrowserStack
+
+<a href="https://www.browserstack.com" target="_blank">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://bstackprod.kinsta.cloud/wp-content/themes/browserstack/img/brand-v2/bstack-logo-global.svg">
+    <img src="https://bstackprod.kinsta.cloud/wp-content/themes/browserstack/img/brand-v2/logo-on-light.svg" width="220" alt="BrowserStack">
+  </picture>
+</a>
+
+[BrowserStack](https://www.browserstack.com) supports SpawnDev through its open-source program. For a peer-to-peer library its
+browsers are something no local test can be: real remote peers. They run in BrowserStack's data centers, not on our network, so
+every connection has to cross real NATs over the internet.
+
+[Tools/BrowserStackWebTorrentProbe.cs](Tools/BrowserStackWebTorrentProbe.cs) seeds random bytes (no web seed, so nothing but peers
+can deliver them) from a desktop SpawnDev.WebTorrent client on our network, and opens the
+[public demo](https://lostbeard.github.io/SpawnDev.WebTorrent/) with `?magnet=...` in BrowserStack browsers. The first run
+(2026-12-14, 4.2.18, 32 MB, signalled by hub.spawndev.com):
+
+| Downloader | First byte | Done | Transfer |
+|---|---|---|---|
+| BrowserStack macOS, Chrome 159 | 20.2 s | 98.2 s | 0.4 MB/s |
+| BrowserStack Windows 11, Chrome 159 | 24.9 s | 64.2 s | 0.8 MB/s |
+
+Both finished with every piece SHA-verified. Our seeder uploaded 40.9 MB of the 64 MB delivered: the rest went between the two
+BrowserStack browsers, which cannot reach each other directly and connect through the hub's TURN relay (see
+[SpawnDev.RTC](https://github.com/LostBeard/SpawnDev.RTC#tested-with-browserstack) for the measured routes). The time to first
+byte and the transfer rate are being worked on.
+
+Thank you, BrowserStack.
+
 ## Why This Exists
 
 AI models are big. CDNs can't scale when every user downloads the same 2GB model. SpawnDev.WebTorrent turns every browser into a peer — the more users, the faster delivery. Built for [SpawnDev.ILGPU.ML](https://github.com/LostBeard/SpawnDev.ILGPU.ML), the GPU-accelerated ML library for Blazor WebAssembly.

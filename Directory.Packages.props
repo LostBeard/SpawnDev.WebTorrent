@@ -4,12 +4,12 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- SpawnDev packages -->
-    <PackageVersion Include="SpawnDev.RTC" Version="2.5.15" />
-    <PackageVersion Include="SpawnDev.RTC.Server" Version="2.5.15" />
+    <PackageVersion Include="SpawnDev.RTC" Version="2.5.16" />
+    <PackageVersion Include="SpawnDev.RTC.Server" Version="2.5.16" />
     <!-- SpawnJS: the whole solution is on SpawnJS now - Demo, Demo.Shared, ServerApp and
          PlaywrightMultiTest included - so the SpawnDev.BlazorJS entries that used to sit here for
          the unconverted projects are gone. Nothing references SpawnDev.BlazorJS any more. -->
-    <PackageVersion Include="SpawnDev.SpawnJS" Version="3.0.12" />
+    <PackageVersion Include="SpawnDev.SpawnJS" Version="3.0.14" />
     <PackageVersion Include="SpawnDev.SpawnJS.Cryptography" Version="2.2.1" />
     <PackageVersion Include="SpawnDev.AsyncFileSystem" Version="2.3.0" />
     <PackageVersion Include="SpawnDev.BackgroundServices" Version="2.0.0" />
@@ -17,8 +17,8 @@
     <PackageVersion Include="SpawnDev.UnitTesting.Browser" Version="2.7.0" />
     <PackageVersion Include="SpawnDev.UnitTesting.Desktop" Version="2.5.3" />
     <!-- Microsoft / ASP.NET -->
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.4" />
-    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.4" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.WebAssembly.DevServer" Version="10.0.16" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.0" />
     <PackageVersion Include="Microsoft.CodeAnalysis" Version="4.13.0" />
     <!-- Test tooling -->

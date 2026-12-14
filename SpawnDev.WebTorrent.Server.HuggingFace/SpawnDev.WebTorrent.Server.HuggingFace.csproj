@@ -5,8 +5,8 @@
 		<LangVersion>latest</LangVersion>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<Version>4.2.4</Version>
-		<PackageReleaseNotes>v4.2.4 - Rebuilt against SpawnDev.WebTorrent 4.2.4 (recovery from a cleared OPFS cache). No changes in this package.</PackageReleaseNotes>
+		<Version>4.2.5</Version>
+		<PackageReleaseNotes>v4.2.5 - security: rebuilt against SpawnDev.WebTorrent 4.2.15 (SpawnDev.RTC 2.5.16, CVE-2026-136568). No changes in this package.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

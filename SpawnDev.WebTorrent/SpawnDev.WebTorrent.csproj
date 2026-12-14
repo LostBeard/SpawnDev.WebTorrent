@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.14</Version>
-		<PackageReleaseNotes>v4.2.14: BEP 21 partial seeding (contributed by jasminsehic); on SpawnDev.RTC 2.5.15. Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.15</Version>
+		<PackageReleaseNotes>v4.2.15: security - on SpawnDev.RTC 2.5.16 (Components.Web 10.0.16, CVE-2026-136568), SpawnJS 3.0.14. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

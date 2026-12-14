@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.2.15 - security: on SpawnDev.RTC 2.5.16 (CVE-2026-136568); Server + Server.HuggingFace 4.2.5
+
+- Security: SpawnDev.RTC / RTC.Server 2.5.15 -> 2.5.16. RTC 2.5.15 referenced `Microsoft.AspNetCore.Components.Web` 10.0.2, whose
+  `Microsoft.Extensions.Validation` 10.0.2 is affected by CVE-2026-136568 / GHSA-rqwp-67g9-2w53 (ASP.NET Core denial of service,
+  `>= 10.0.0 < 10.0.16`); every consumer's restore warned NU1903. RTC 2.5.16 is on Components.Web 10.0.16 and SpawnDev.MultiMedia 2.6.2.
+- SpawnDev.SpawnJS 3.0.12 -> 3.0.14 (the version RTC 2.5.16 requires). Demo: `Microsoft.AspNetCore.Components.WebAssembly`
+  (+ DevServer) 10.0.4 -> 10.0.16.
+- SpawnDev.WebTorrent.Server and SpawnDev.WebTorrent.Server.HuggingFace 4.2.4 -> 4.2.5: no code change; they depended on
+  SpawnDev.WebTorrent 4.2.4, so a consumer referencing only a server package still resolved the vulnerable path. They now depend
+  on 4.2.15.
+
 ## 4.2.14 - BEP 21 partial seeding; seeds announce as seeds; on SpawnDev.RTC 2.5.15
 
 - Dependencies: SpawnDev.RTC / RTC.Server 2.5.12 -> 2.5.15 (2.5.13: the tracker and signaling client side of BEP 21: paused peers

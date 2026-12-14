@@ -36,6 +36,17 @@ if errorlevel 1 (
     exit /b 1
 )
 echo       Published to %PUBLISH_DIR%
+
+REM -- Runtime floor: the hub is self-contained, so it runs the ASP.NET Core runtime the SDK bundled at publish
+REM    time - whatever patch that SDK knew. 2026-12-13 the live hub was on 10.0.15, inside CVE-2026-136568 /
+REM    GHSA-rqwp-67g9-2w53 (ASP.NET Core DoS, fixed in 10.0.16). Refuse to ship a runtime older than MIN_RUNTIME;
+REM    raise it with each security advisory. Fix a refusal by installing an SDK that bundles the patch.
+set MIN_RUNTIME=10.0.16
+powershell -NoProfile -Command "$d = Get-Content -Raw '%PUBLISH_DIR%\SpawnDev.WebTorrent.ServerApp.deps.json'; $m = [regex]::Match($d, 'runtimepack\.Microsoft\.AspNetCore\.App\.Runtime\.linux-x64/([0-9.]+)'); if (-not $m.Success) { Write-Host 'RUNTIME CHECK: no ASP.NET Core runtime pack in deps.json'; exit 1 }; $v = [version]$m.Groups[1].Value; Write-Host ('      Bundled ASP.NET Core runtime ' + $v + ' (floor %MIN_RUNTIME%)'); if ($v -lt [version]'%MIN_RUNTIME%') { exit 1 }"
+if errorlevel 1 (
+    echo RUNTIME TOO OLD: the publish bundles an ASP.NET Core runtime below %MIN_RUNTIME%. Nothing was stopped or copied.
+    exit /b 1
+)
 echo.
 
 REM -- Preflight: the TURN shared secret lives ONLY on the VM (the unit file is in a public repo and

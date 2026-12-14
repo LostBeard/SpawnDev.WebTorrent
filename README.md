@@ -283,18 +283,18 @@ every connection has to cross real NATs over the internet.
 
 [Tools/BrowserStackWebTorrentProbe.cs](Tools/BrowserStackWebTorrentProbe.cs) seeds random bytes (no web seed, so nothing but peers
 can deliver them) from a desktop SpawnDev.WebTorrent client on our network, and opens the
-[public demo](https://lostbeard.github.io/SpawnDev.WebTorrent/) with `?magnet=...` in BrowserStack browsers. The first run
-(2026-12-14, 4.2.18, 32 MB, signalled by hub.spawndev.com):
+[public demo](https://lostbeard.github.io/SpawnDev.WebTorrent/) with `?magnet=...` in BrowserStack browsers. 32 MB, signalled by
+hub.spawndev.com, times from opening the page (2026-12-14):
 
-| Downloader | First byte | Done | Transfer |
-|---|---|---|---|
-| BrowserStack macOS, Chrome 159 | 20.2 s | 98.2 s | 0.4 MB/s |
-| BrowserStack Windows 11, Chrome 159 | 24.9 s | 64.2 s | 0.8 MB/s |
+| Downloader | 4.2.18: first byte / done | 4.2.19: first byte / done |
+|---|---|---|
+| BrowserStack macOS, Chrome 159 | 20.2 s / 98.2 s | 10.7 s / 40.5 s |
+| BrowserStack Windows 11, Chrome 159 | 24.9 s / 64.2 s | 14.0 s / 48.8 s |
 
-Both finished with every piece SHA-verified. Our seeder uploaded 40.9 MB of the 64 MB delivered: the rest went between the two
-BrowserStack browsers, which cannot reach each other directly and connect through the hub's TURN relay (see
-[SpawnDev.RTC](https://github.com/LostBeard/SpawnDev.RTC#tested-with-browserstack) for the measured routes). The time to first
-byte and the transfer rate are being worked on.
+Both finish with every piece SHA-verified. About a third of the bytes go between the two BrowserStack browsers, which cannot
+reach each other directly and connect through the hub's TURN relay (see
+[SpawnDev.RTC](https://github.com/LostBeard/SpawnDev.RTC#tested-with-browserstack) for the measured routes). Timing these runs is
+what found 4.2.19's fixes: a seeder that only unchoked new peers every 10 s, and a 10 s wait on a tracker without TURN.
 
 Thank you, BrowserStack.
 

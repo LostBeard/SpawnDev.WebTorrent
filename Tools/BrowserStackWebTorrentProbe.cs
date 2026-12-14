@@ -1,5 +1,5 @@
 #:package Microsoft.Playwright@1.63.0
-#:package SpawnDev.WebTorrent@4.2.18
+#:package SpawnDev.WebTorrent@4.2.19
 #:property PublishAot=false
 #:property JsonSerializerIsReflectionEnabledByDefault=true
 // Off-network WebTorrent probe: a DESKTOP SpawnDev.WebTorrent seeder here (our LAN, SipSorcery WebRTC, hub.spawndev.com tracker

@@ -1,5 +1,33 @@
 # Changelog
 
+## 4.2.16 - seed a browser File or Blob without copying it into .NET; ResumeRestoredTorrents; demo refresh
+
+- **Added: seeding straight from a JS `Blob` / `File`.** `WebTorrentClient.SeedAsync(name, blob)` and
+  `SeedAsync(torrentName, (path, blob)[])`, over `TorrentCreator.CreateFromBlobAsync` / `CreateFromBlobsAsync`. Each piece is a
+  `blob.slice().arrayBuffer()` in JS, hashed there by SubtleCrypto (v1 digests, and the BEP 52 16 KiB leaf hashes for v2 and
+  hybrid), then read again a piece at a time and handed to the store as a Uint8Array: only the 20/32-byte digests cross into
+  .NET, and memory is a few pieces however large the file. Before this the only browser seed path was `SeedAsync(name, byte[])`,
+  so seeding a picked file meant reading all of it into the managed heap. Single file: v1 (SHA-1 or SHA-256), v2 and hybrid.
+  Several files: v1, like `CreateFromFilePathsAsync`. The v2 leaf hashes go through the new internal
+  `IncrementalMerkleHasher.AddLeafHash`, so `Finish` is the same code for both paths. Tests: byte-identical to
+  `CreateFromStreamAsync` / `CreateFromMultipleFiles` for every format at leaf and piece boundary sizes and at 48 MB with the default
+  piece length; a 64 MB Blob seeded with 16 MB or less allocated in .NET and read back exactly (79 MB with the store copy forced
+  back on, red-checked); the ContentFiles layout; multi-file read-back.
+- **Added: `WebTorrentClientOptions.ResumeRestoredTorrents`** (default false). When true, `InitStorageAsync` resumes every
+  restored torrent the user had not paused, after the layout migration. The default is unchanged: a reload restores everything
+  paused, so an app caching models does not start downloading or seeding all of them. Test
+  `InitStorage_ResumeRestoredTorrents_ResumesOnlyWhatTheUserHadNotPaused`.
+- Fix: `Torrent.Pause()` / `Resume()` persisted their state fire-and-forget, outside `WhenPersistedAsync()`, so a reload right
+  after a pause could lose it. They now go through the tracked persistence queue.
+- Docs: `WebTorrentClientOptions.StorageLayout` no longer says a cache under the other layout re-downloads (`InitStorageAsync`
+  migrates it); `RestoreFromStorageAsync`'s summary was stacked on `InitStorageAsync`.
+- Demo (GitHub Pages): new home page; Stats page fixed (it read `swarms`, which the hub renamed to `rooms`, and failed with
+  `Arg_KeyNotFound`) and now shows the hub's version and STUN/TURN status; client on `InitStorageAsync` (it called
+  `RestoreFromStorageAsync` directly), the ContentFiles layout and `ResumeRestoredTorrents`; Seed File and Create Torrent seed from
+  the picked `File` objects (several at once; Create Torrent offers v2 and hybrid, fetches URLs into a Blob, and saves the
+  `.torrent` when not seeding); file download, media fallback and `.torrent` export use `BlobAsync` / `Blob.StartDownload` instead
+  of `ReadFileAsync` byte arrays and `eval`; the version and storage shown are the real ones.
+
 ## 4.2.15 - security: on SpawnDev.RTC 2.5.16 (CVE-2026-136568); Server + Server.HuggingFace 4.2.5
 
 - Security: SpawnDev.RTC / RTC.Server 2.5.15 -> 2.5.16. RTC 2.5.15 referenced `Microsoft.AspNetCore.Components.Web` 10.0.2, whose

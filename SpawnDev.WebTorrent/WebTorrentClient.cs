@@ -193,6 +193,18 @@ public class WebTorrentClient : IAsyncDisposable
     /// <summary>How persistent stores lay a torrent's data out. See <see cref="TorrentStorageLayout"/>.</summary>
     public TorrentStorageLayout StorageLayout { get; set; } = TorrentStorageLayout.PieceFiles;
 
+    /// <summary>
+    /// When true, <see cref="InitStorageAsync"/> resumes every restored torrent the user had not paused, so a torrent
+    /// client app picks up downloading and seeding where it left off. Default false: a reload restores everything
+    /// paused, so an app that caches models does not start downloading or seeding all of them at once.
+    /// </summary>
+    /// <remarks>Honored by <see cref="InitStorageAsync"/> only, after the layout migration: resuming before it would
+    /// let a torrent whose pieces have not been moved yet start downloading what is already on disk.</remarks>
+    public bool ResumeRestoredTorrents { get; set; }
+
+    /// <summary>Torrents restored by <see cref="RestoreFromStorageAsync"/> whose saved state was not paused.</summary>
+    private readonly List<Torrent> _restoredUnpaused = new();
+
     /// <summary>Upload rate limiter. Rate = -1 for unlimited, 0 for paused, positive for bytes/sec.</summary>
     public RateLimiter UploadRateLimiter { get; } = new RateLimiter(-1);
 
@@ -308,6 +320,7 @@ public class WebTorrentClient : IAsyncDisposable
         AsyncFileSystem = opts.AsyncFileSystem;
         StorageFolder = opts.StorageFolder;
         StorageLayout = opts.StorageLayout;
+        ResumeRestoredTorrents = opts.ResumeRestoredTorrents;
         Crypto = opts.Crypto;
 
         // Wire up stream handler if provided
@@ -687,10 +700,6 @@ public class WebTorrentClient : IAsyncDisposable
     // ========================
 
     /// <summary>
-    /// Restore previously persisted torrents from async file system storage.
-    /// Call after construction if using persistent storage.
-    /// </summary>
-    /// <summary>
     /// Restore persisted torrents, then migrate them to the configured <see cref="StorageLayout"/>.
     /// Every subsequent <see cref="AddAsync(string, AddTorrentOptions?, CancellationToken)"/> waits for it.
     /// </summary>
@@ -709,12 +718,23 @@ public class WebTorrentClient : IAsyncDisposable
         {
             await RestoreFromStorageAsync().ConfigureAwait(false);
             await MigrateStorageLayoutAsync().ConfigureAwait(false);
+            if (ResumeRestoredTorrents)
+            {
+                Torrent[] resume;
+                lock (_restoredUnpaused) { resume = _restoredUnpaused.ToArray(); _restoredUnpaused.Clear(); }
+                foreach (var t in resume)
+                    if (!t.Destroyed && t.Paused && Torrents.Contains(t)) t.Resume();
+            }
         }
     }
 
     /// <summary>The startup restore+migrate task, once <see cref="InitStorageAsync"/> has been called.</summary>
     private Task? _storageInit;
 
+    /// <summary>
+    /// Restore previously persisted torrents from async file system storage, every one paused.
+    /// Prefer <see cref="InitStorageAsync"/>, which also migrates the layout and gates later adds on the restore.
+    /// </summary>
     public async Task RestoreFromStorageAsync()
     {
         if (AsyncFileSystem == null) return;
@@ -761,6 +781,7 @@ public class WebTorrentClient : IAsyncDisposable
 
                     // Read state BEFORE initializing so Paused is set before discovery starts
                     var restoreOpts = new AddTorrentOptions();
+                    bool pausedByUser = false;
                     try
                     {
                         var stateFile = $"{stateDir}/{fileKey}.state.json";
@@ -771,7 +792,7 @@ public class WebTorrentClient : IAsyncDisposable
                             {
                                 var state = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, System.Text.Json.JsonElement>>(stateBytes);
                                 if (state != null && state.TryGetValue("paused", out var pausedEl) && pausedEl.GetBoolean())
-                                    restoreOpts.Paused = true;
+                                    restoreOpts.Paused = pausedByUser = true;
                             }
                         }
                     }
@@ -813,6 +834,8 @@ public class WebTorrentClient : IAsyncDisposable
                         }
                     }
                     torrent.StartDiscoveryWithLocalData();
+                    // Remembered so InitStorageAsync can resume it after the layout migration (ResumeRestoredTorrents).
+                    if (!pausedByUser) lock (_restoredUnpaused) _restoredUnpaused.Add(torrent);
                     if (VerboseLogging) Console.WriteLine($"[WebTorrentClient] Restored: {torrent.Name} ({torrent.CompletedPieces}/{torrent.PieceCount} pieces, paused)");
                 }
                 catch (Exception ex)
@@ -990,6 +1013,80 @@ public class WebTorrentClient : IAsyncDisposable
             // a bitfield bit is a promise that the store can serve the piece: set only after the store has taken it
             torrent.Bitfield[i] = true;
             torrent.Pieces[i] = new Piece(0);
+        }
+        torrent.RebuildCompletionAccounting();
+        return await RegisterSeededAsync(torrent);
+    }
+
+    /// <summary>
+    /// Create a torrent from a JS <see cref="SpawnDev.SpawnJS.JSObjects.Blob"/> or <c>File</c> (a picker, a drop, OPFS) and
+    /// begin seeding it, without the content ever entering the .NET heap: the pieces are hashed in JS by SubtleCrypto
+    /// (<see cref="TorrentCreator.CreateFromBlobAsync"/>), then read again a piece at a time and handed to the store as JS
+    /// Uint8Arrays. Memory is a few pieces however large the file. v1, v2 or hybrid by <paramref name="options"/>.
+    /// </summary>
+    /// <remarks>Browser only (SubtleCrypto). The Blob is read twice - once to hash, once to store - because the store's
+    /// location is keyed on the info hash, which is not known until every piece is hashed.</remarks>
+    public async Task<Torrent> SeedAsync(string name, SpawnDev.SpawnJS.JSObjects.Blob blob, TorrentCreatorOptions? options = null, AddTorrentOptions? addOpts = null, CancellationToken ct = default)
+    {
+        if (Destroyed) throw new InvalidOperationException("Client is destroyed");
+        var (_, metadata) = await TorrentCreator.CreateFromBlobAsync(name, blob, options, ct);
+        return await SeedFromBlobAsync(metadata, blob, addOpts ?? new AddTorrentOptions(), ct);
+    }
+
+    /// <summary>
+    /// Create a multi-file v1 torrent from JS Blobs or Files and begin seeding it, without the content entering the
+    /// .NET heap (see <see cref="SeedAsync(string, SpawnDev.SpawnJS.JSObjects.Blob, TorrentCreatorOptions?, AddTorrentOptions?, CancellationToken)"/>).
+    /// </summary>
+    /// <param name="files">In torrent order: <c>path</c> inside the torrent (forward slashes) and the file's Blob.</param>
+    public async Task<Torrent> SeedAsync(string torrentName, (string path, SpawnDev.SpawnJS.JSObjects.Blob blob)[] files, TorrentCreatorOptions? options = null, AddTorrentOptions? addOpts = null, CancellationToken ct = default)
+    {
+        if (Destroyed) throw new InvalidOperationException("Client is destroyed");
+        var (_, metadata) = await TorrentCreator.CreateFromBlobsAsync(torrentName, files, options, ct);
+        // v1 pieces run straight through the concatenated files; a Blob of Blobs concatenates by reference, no copy.
+        using var all = new SpawnDev.SpawnJS.JSObjects.Blob(files.Select(f => f.blob));
+        return await SeedFromBlobAsync(metadata, all, addOpts ?? new AddTorrentOptions(), ct);
+    }
+
+    private async Task<Torrent> SeedFromBlobAsync(TorrentMetadata metadata, SpawnDev.SpawnJS.JSObjects.Blob blob, AddTorrentOptions addOpts, CancellationToken ct)
+    {
+        var torrent = new Torrent();
+        // Discovery starts in RegisterSeededAsync, once every piece is stored: the first announce must say "seed".
+        torrent.InitFromMetadata(metadata, this, addOpts, startDiscovery: false);
+
+        // A store that takes JS arrays gets them as they are. Anything else is a managed store (memory, native disk),
+        // which holds .NET bytes by nature: the one copy into it is the store itself, not a hop on the way.
+        var jsStore = torrent._store as Storage.IJSChunkStore;
+        bool zeroCopy = jsStore != null && jsStore.SupportsUint8Array;
+        long total = metadata.TotalLength;
+        int count = metadata.PieceCount;
+
+        // Read the next piece while the current one is written.
+        Task<SpawnDev.SpawnJS.JSObjects.Uint8Array>? next = count > 0 ? BlobPieces.ReadPieceAsync(blob, total, metadata.PieceLength, 0) : null;
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                var current = next!;
+                next = null;
+                using var piece = await current;
+                next = i + 1 < count ? BlobPieces.ReadPieceAsync(blob, total, metadata.PieceLength, i + 1) : null;
+                long expected = Math.Min(metadata.PieceLength, total - (long)i * metadata.PieceLength);
+                if (piece.Length != expected)
+                    throw new InvalidOperationException($"piece {i} read {piece.Length} bytes, expected {expected}: the Blob changed after it was hashed");
+
+                if (zeroCopy) await jsStore!.PutUint8ArrayAsync(i, piece, ct);
+                else await torrent._store!.PutAsync(i, piece.ReadBytes(), ct);
+
+                // a bitfield bit is a promise that the store can serve the piece: set only after the store has taken it
+                torrent.Bitfield[i] = true;
+                torrent.Pieces[i] = new Piece(0);
+            }
+        }
+        finally
+        {
+            // a failure mid-way leaves the read-ahead piece in flight: release its JS buffer
+            if (next != null) { try { (await next).Dispose(); } catch { } }
         }
         torrent.RebuildCompletionAccounting();
         return await RegisterSeededAsync(torrent);
@@ -1228,9 +1325,13 @@ public class WebTorrentClientOptions
     /// 🔴 CHANGING THIS ORPHANS AN EXISTING CACHE. The two layouts use different store directories
     /// (<c>webtorrent/{key}</c> vs <c>webtorrent-files/{key}</c>) precisely so they can never be read as
     /// each other - a piece store's <c>piece_0</c> interpreted as content bytes would be silent corruption.
-    /// A torrent already cached under the other layout re-downloads once.
+    /// A torrent cached under the other layout is moved over, not downloaded again, by
+    /// <see cref="WebTorrentClient.InitStorageAsync"/> (<see cref="WebTorrentClient.MigrateStorageLayoutAsync"/>).
     /// </remarks>
     public TorrentStorageLayout StorageLayout { get; set; } = TorrentStorageLayout.PieceFiles;
+
+    /// <summary>See <see cref="WebTorrentClient.ResumeRestoredTorrents"/>. Default false.</summary>
+    public bool ResumeRestoredTorrents { get; set; }
 
     public string? PeerId { get; set; }
     public int MaxConns { get; set; } = WebTorrentClient.DefaultMaxConns;

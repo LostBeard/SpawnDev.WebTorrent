@@ -23,7 +23,7 @@ builder.Services.AddAsyncFileSystem();
 // Service worker stream handler for media streaming (implements IAsyncBackgroundService)
 builder.Services.AddSingleton<ServiceWorkerStreamHandler>();
 
-// WebTorrent client — uses RtcPeer (SpawnDev.RTC) for WebRTC, OPFS for persistence, SW streaming
+// WebTorrent client - uses RtcPeer (SpawnDev.RTC) for WebRTC, OPFS for persistence, SW streaming
 builder.Services.AddSingleton<WebTorrentClient>(sp =>
 {
     var asyncFs = sp.GetService<IAsyncFS>();
@@ -32,9 +32,16 @@ builder.Services.AddSingleton<WebTorrentClient>(sp =>
     {
         AsyncFileSystem = asyncFs,
         StreamHandler = streamHandler,
+        // Torrents are stored as their own files and folders in OPFS, not one file per piece: one file open per
+        // content file instead of per piece (cached model load measured 20.6 s -> 8.8 s). Caches a visitor already
+        // has in the old piece layout are moved over by InitStorageAsync, not downloaded again.
+        StorageLayout = TorrentStorageLayout.ContentFiles,
+        // A torrent client: after a reload, keep downloading and seeding whatever the user had not paused.
+        ResumeRestoredTorrents = true,
     });
-    // Restore persisted torrents (fire and forget — completes before first page render)
-    _ = client.RestoreFromStorageAsync();
+    // InitStorageAsync, not RestoreFromStorageAsync: it restores, migrates the layout, and makes every later
+    // AddAsync wait for that, so an add that beats the restore cannot re-download a cached torrent.
+    _ = client.InitStorageAsync();
     return client;
 });
 

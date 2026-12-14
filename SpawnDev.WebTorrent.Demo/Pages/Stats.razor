@@ -1,21 +1,25 @@
 @page "/stats"
-@inject HttpClient Http
 @using System.Text.Json
+@implements IDisposable
 
-<PageTitle>Server Stats</PageTitle>
+<PageTitle>Server Stats - SpawnDev.WebTorrent</PageTitle>
 
-<h3>SpawnDev.WebTorrent Hub — Live Stats</h3>
+<h3>hub.spawndev.com - Live Stats</h3>
+<p class="stats-intro">
+    Our public tracker and STUN/TURN server, running SpawnDev.WebTorrent.Server. Every torrent you add in this demo announces to it.
+    Refreshes every @(RefreshSeconds) seconds.
+</p>
 <hr />
 
 <div class="stats-container">
-    @if (_loading)
+    @if (_loading && _lastUpdate == null)
     {
         <p class="loading">Connecting to hub.spawndev.com...</p>
     }
-    else if (_error != null)
+    else if (_error != null && _lastUpdate == null)
     {
         <div class="error-card">
-            <p>Could not connect to server: @_error</p>
+            <p>Could not reach the hub: @_error</p>
             <button class="btn btn-sm btn-primary" @onclick="LoadStats">Retry</button>
         </div>
     }
@@ -23,7 +27,7 @@
     {
         <div class="stats-grid">
             <div class="stat-card">
-                <div class="stat-value">@_swarms</div>
+                <div class="stat-value">@_rooms</div>
                 <div class="stat-label">Active Swarms</div>
             </div>
             <div class="stat-card">
@@ -31,66 +35,116 @@
                 <div class="stat-label">Connected Peers</div>
             </div>
             <div class="stat-card">
-                <div class="stat-value">@_cachedFiles</div>
-                <div class="stat-label">Cached Files</div>
+                <div class="stat-value">@(_serverVersion ?? "?")</div>
+                <div class="stat-label">Server Version</div>
             </div>
             <div class="stat-card">
-                <div class="stat-value">@_cacheSizeMB</div>
-                <div class="stat-label">Cache Size (MB)</div>
+                <div class="stat-value">@(_turnEnabled ? "On" : "Off")</div>
+                <div class="stat-label">STUN / TURN@(_turnEnabled && _turnPort != null ? $" (port {_turnPort})" : "")</div>
             </div>
         </div>
 
+        @if (_turnEnabled)
+        {
+            <p class="stats-note">
+                TURN credentials: @(_turnAuthMode ?? "unknown")@(_trackerIssuesCredentials ? ", issued over the tracker connection to peers that have announced" : "").
+            </p>
+        }
+
+        @if (_roomDetails.Count > 0)
+        {
+            <h5 class="rooms-title">Swarms</h5>
+            <table class="rooms-table">
+                <thead><tr><th>Info hash</th><th>Peers</th></tr></thead>
+                <tbody>
+                    @foreach (var (key, peers) in _roomDetails.Take(MaxRoomsShown))
+                    {
+                        <tr><td><code>@ShortKey(key)</code></td><td>@peers</td></tr>
+                    }
+                </tbody>
+            </table>
+            @if (_roomDetails.Count > MaxRoomsShown)
+            {
+                <p class="stats-note">and @(_roomDetails.Count - MaxRoomsShown) more</p>
+            }
+        }
+
         <div class="refresh-row">
-            <button class="btn btn-sm btn-secondary" @onclick="LoadStats">Refresh</button>
+            <button class="btn btn-sm btn-secondary" @onclick="LoadStats" disabled="@_loading">Refresh</button>
             <span class="last-update">Last updated: @_lastUpdate?.ToString("HH:mm:ss")</span>
+            @if (_error != null)
+            {
+                <span class="refresh-error">Last refresh failed: @_error</span>
+            }
         </div>
     }
 </div>
 
 @code {
+    private const string ServerUrl = "https://hub.spawndev.com:44365";
+    private const int RefreshSeconds = 10;
+    private const int MaxRoomsShown = 25;
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(8) };
+
     private bool _loading = true;
     private string? _error;
-    private int _swarms;
+    private int _rooms;
     private int _totalPeers;
-    private int _cachedFiles;
-    private string _cacheSizeMB = "0";
+    private string? _serverVersion;
+    private bool _turnEnabled;
+    private int? _turnPort;
+    private string? _turnAuthMode;
+    private bool _trackerIssuesCredentials;
+    private List<(string key, int peers)> _roomDetails = new();
     private DateTime? _lastUpdate;
-
-    private const string ServerUrl = "https://hub.spawndev.com:44365";
+    private Timer? _timer;
 
     protected override async Task OnInitializedAsync()
     {
         await LoadStats();
+        _timer = new Timer(_ => InvokeAsync(LoadStats), null, TimeSpan.FromSeconds(RefreshSeconds), TimeSpan.FromSeconds(RefreshSeconds));
     }
 
     private async Task LoadStats()
     {
+        if (_loading && _lastUpdate != null) return;
         _loading = true;
-        _error = null;
         StateHasChanged();
-
         try
         {
-            using var http = new HttpClient();
-            http.Timeout = TimeSpan.FromSeconds(5);
-
-            // Fetch tracker stats
-            var statsJson = await http.GetStringAsync($"{ServerUrl}/stats");
-            using var statsDoc = JsonDocument.Parse(statsJson);
-            _swarms = statsDoc.RootElement.GetProperty("swarms").GetInt32();
-            _totalPeers = statsDoc.RootElement.GetProperty("totalPeers").GetInt32();
-
-            // Fetch HF cache stats
-            try
+            // "/" describes the server, "/stats" the tracker. Read by TryGetProperty so a renamed field shows as
+            // missing instead of failing the page (it once read "swarms" after the hub had renamed it to "rooms").
+            using (var info = JsonDocument.Parse(await Http.GetStringAsync($"{ServerUrl}/")))
             {
-                var hfJson = await http.GetStringAsync($"{ServerUrl}/hf-stats");
-                using var hfDoc = JsonDocument.Parse(hfJson);
-                _cachedFiles = hfDoc.RootElement.GetProperty("cachedFiles").GetInt32();
-                var cacheMB = hfDoc.RootElement.GetProperty("cacheSizeMB").GetDouble();
-                _cacheSizeMB = cacheMB.ToString("F1");
+                var root = info.RootElement;
+                _serverVersion = root.TryGetProperty("version", out var v) ? v.GetString() : null;
+                if (root.TryGetProperty("stunTurn", out var st) && st.ValueKind == JsonValueKind.Object)
+                {
+                    _turnEnabled = st.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+                    _turnPort = st.TryGetProperty("port", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : null;
+                    _turnAuthMode = st.TryGetProperty("authMode", out var am) && am.ValueKind == JsonValueKind.String ? am.GetString() : null;
+                    _trackerIssuesCredentials = st.TryGetProperty("trackerIssuesCredentials", out var tic) && tic.ValueKind == JsonValueKind.True;
+                }
             }
-            catch { _cachedFiles = 0; _cacheSizeMB = "N/A"; }
-
+            using (var stats = JsonDocument.Parse(await Http.GetStringAsync($"{ServerUrl}/stats")))
+            {
+                var root = stats.RootElement;
+                _rooms = root.TryGetProperty("rooms", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetInt32() : 0;
+                _totalPeers = root.TryGetProperty("totalPeers", out var tp) && tp.ValueKind == JsonValueKind.Number ? tp.GetInt32() : 0;
+                var rooms = new List<(string, int)>();
+                if (root.TryGetProperty("roomDetails", out var rd) && rd.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var room in rd.EnumerateArray())
+                    {
+                        var key = room.TryGetProperty("roomKey", out var k) ? k.GetString() ?? "" : "";
+                        var peers = room.TryGetProperty("peers", out var pc) && pc.ValueKind == JsonValueKind.Number ? pc.GetInt32() : 0;
+                        rooms.Add((key, peers));
+                    }
+                }
+                rooms.Sort((a, b) => b.Item2.CompareTo(a.Item2));
+                _roomDetails = rooms;
+            }
+            _error = null;
             _lastUpdate = DateTime.Now;
         }
         catch (Exception ex)
@@ -103,9 +157,23 @@
             StateHasChanged();
         }
     }
+
+    private static string ShortKey(string key)
+    {
+        // Room keys are info hashes, sometimes in the tracker's binary-string form: show readable hex, shortened.
+        if (key.Length == 40 && key.All(Uri.IsHexDigit)) return key[..12] + "...";
+        var hex = string.Concat(key.Select(c => ((int)c).ToString("x2")));
+        return hex.Length > 12 ? hex[..12] + "..." : hex;
+    }
+
+    public void Dispose() => _timer?.Dispose();
 }
 
 <style>
+    .stats-intro {
+        color: #94a3b8;
+    }
+
     .stats-container {
         max-width: 800px;
         margin: 0 auto;
@@ -139,20 +207,15 @@
         border-radius: 12px;
         padding: 2rem;
         text-align: center;
-        transition: all 0.2s ease;
-    }
-
-    .stat-card:hover {
-        background: rgba(16, 185, 129, 0.08);
-        border-color: rgba(16, 185, 129, 0.3);
-        transform: translateY(-2px);
     }
 
     .stat-value {
         font-size: 2.5rem;
         font-weight: 800;
-        color: #10b981;
-        margin-bottom: 0.5rem;
+        background: linear-gradient(135deg, #10b981 0%, #3b82f6 100%);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        background-clip: text;
     }
 
     .stat-label {
@@ -160,13 +223,38 @@
         font-size: 0.9rem;
         text-transform: uppercase;
         letter-spacing: 0.05em;
+        margin-top: 0.5rem;
+    }
+
+    .stats-note {
+        color: #94a3b8;
+        font-size: 0.9rem;
+    }
+
+    .rooms-title {
+        margin-top: 1.5rem;
+        color: #e2e8f0;
+    }
+
+    .rooms-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-bottom: 1rem;
+        color: #cbd5e1;
+        font-size: 0.9rem;
+    }
+
+    .rooms-table th, .rooms-table td {
+        padding: 0.35rem 0.6rem;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        text-align: left;
     }
 
     .refresh-row {
         display: flex;
         align-items: center;
         gap: 1rem;
-        justify-content: center;
+        flex-wrap: wrap;
     }
 
     .last-update {
@@ -174,7 +262,12 @@
         font-size: 0.85rem;
     }
 
-    @@media (max-width: 640px) {
+    .refresh-error {
+        color: #fca5a5;
+        font-size: 0.85rem;
+    }
+
+    @@media (max-width: 600px) {
         .stats-grid {
             grid-template-columns: 1fr;
         }

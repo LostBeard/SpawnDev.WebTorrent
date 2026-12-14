@@ -89,6 +89,39 @@ public sealed class IncrementalMerkleHasher
     }
 
     /// <summary>
+    /// Feed ONE leaf whose SHA-256 was computed somewhere else - in the browser, by SubtleCrypto over a JS
+    /// <c>Uint8Array</c> - so the leaf's bytes never have to enter the .NET heap. Only the 32-byte hash crosses.
+    /// </summary>
+    /// <remarks>
+    /// ⚠️ The caller must hash exactly what <see cref="Update"/> would: a full 16 KiB leaf as is, and the file's
+    /// final short leaf ZERO-PADDED to 16 KiB (<paramref name="leafContentBytes"/> is the real, unpadded length).
+    /// Everything after that is the same code as <see cref="Update"/> + <see cref="Finish"/>, which is what makes
+    /// a torrent built from leaf hashes byte-identical to one built from the bytes.
+    /// Leaves must arrive in order, and a short leaf must be the last one.
+    /// </remarks>
+    internal void AddLeafHash(ReadOnlySpan<byte> leafHash, int leafContentBytes)
+    {
+        if (_finished) throw new InvalidOperationException($"Cannot {nameof(AddLeafHash)} after {nameof(Finish)}.");
+        if (_currentLeafFill != 0) throw new InvalidOperationException($"{nameof(AddLeafHash)} cannot follow an {nameof(Update)} that left a partial leaf.");
+        if (_shortLeafAdded) throw new InvalidOperationException("A short leaf must be the file's last leaf.");
+        if (leafHash.Length != MerkleHasher.HashSize) throw new ArgumentException($"A leaf hash is {MerkleHasher.HashSize} bytes, not {leafHash.Length}.", nameof(leafHash));
+        if (leafContentBytes <= 0 || leafContentBytes > MerkleHasher.LeafSize) throw new ArgumentOutOfRangeException(nameof(leafContentBytes));
+
+        _currentPieceLeafHashes.Add(leafHash.ToArray());
+        _totalBytes += leafContentBytes;
+        if (leafContentBytes < MerkleHasher.LeafSize) _shortLeafAdded = true;
+
+        if (_currentPieceLeafHashes.Count == _leavesPerPiece)
+        {
+            // Same roll-up as Update. A piece whose last leaf is short but which still has leavesPerPiece leaves
+            // gets the same root either way: Finish would pad nothing and compute this same root.
+            _pieceRoots.Add(MerkleHasher.ComputeRoot(_currentPieceLeafHashes, level: 0));
+            _currentPieceLeafHashes.Clear();
+        }
+    }
+    private bool _shortLeafAdded;
+
+    /// <summary>
     /// Finalize the hasher. Returns <c>(fileRoot, pieceLayer)</c> matching BEP 52
     /// <see cref="MerkleHasher.ComputeFileRoot"/> / <see cref="MerkleHasher.ComputePieceLayer"/>
     /// semantics. Once called the hasher cannot be updated further.

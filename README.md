@@ -94,12 +94,14 @@ var bytesRead = await stream.ReadAsync(buffer);
 stream.Position = 1000000; // seek
 bytesRead = await stream.ReadAsync(buffer);
 
-// Seed data
-var seeded = await Client.SeedAsync(myBytes, "model.onnx");
-Console.WriteLine(seeded.MagnetURI);
+// Seed a file the user picked (a JS File or Blob): read and hashed a piece at a time in JS,
+// so the content never enters .NET memory, however large it is
+var seeded = await Client.SeedAsync(file.Name, file);
+Console.WriteLine(seeded.MagnetUri);
 ```
 
-Torrents persist across page reloads — pieces stored in OPFS, metadata restored on startup.
+Torrents persist across page reloads: pieces are stored in OPFS and restored at startup by `await client.InitStorageAsync()`.
+Restored torrents come back paused unless `WebTorrentClientOptions.ResumeRestoredTorrents` is set.
 
 ## File API
 

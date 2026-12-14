@@ -373,6 +373,85 @@ public static class TorrentCreator
         return BuildTorrent(torrentName, totalLength, pieceLength, pieceHashes, options, torrentFiles);
     }
 
+    /// <summary>
+    /// A single-file torrent made from a JS <see cref="SpawnDev.SpawnJS.JSObjects.Blob"/> or <c>File</c> (browser): every
+    /// piece is read and hashed in JS by SubtleCrypto, so the content never enters the .NET heap and memory is a few
+    /// pieces however large the file. v1, v2 and hybrid, chosen by <paramref name="options"/> exactly as for
+    /// <see cref="CreateFromStreamAsync"/>, whose output this matches byte for byte for the same bytes.
+    /// </summary>
+    /// <remarks>Browser only: it needs <c>crypto.subtle</c>. On desktop use <see cref="CreateFromFileAsync"/> or <see cref="CreateFromStreamAsync"/>.</remarks>
+    public static async Task<(byte[] torrentBytes, TorrentMetadata metadata)> CreateFromBlobAsync(
+        string name, SpawnDev.SpawnJS.JSObjects.Blob blob, TorrentCreatorOptions? options = null, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(blob);
+        options ??= new TorrentCreatorOptions();
+        long length = blob.Size;
+        int pieceLength = options.PieceLength > 0 ? options.PieceLength : CalculatePieceLength(length);
+        bool v2 = options.MetaVersion == 2;
+        bool hybrid = v2 && options.Hybrid;
+        if (v2) ValidateV2PieceSize(pieceLength);
+
+        // The same algorithm choice as CreateFromStreamAsync: hybrid's v1 half is always SHA-1.
+        string? v1Algorithm = !v2 ? (options.HashAlgorithm == "SHA-256" ? "SHA-256" : "SHA-1") : hybrid ? "SHA-1" : null;
+        var pieces = await BlobPieces.HashAllAsync(blob, length, pieceLength, v1Algorithm, leaves: v2, ct);
+
+        if (!v2)
+        {
+            name = options.Name ?? name;
+            return BuildTorrent(name, length, pieceLength, pieces.Select(p => p.V1!).ToList(), options,
+                new[] { new TorrentFileInfo { Path = name, Name = name, Length = length, Offset = 0 } });
+        }
+
+        var merkle = MerkleHasher.CreateIncremental(pieceLength);
+        foreach (var p in pieces)
+        {
+            int leafCount = p.Leaves!.Length / MerkleHasher.HashSize;
+            for (int li = 0; li < leafCount; li++)
+                merkle.AddLeafHash(p.Leaves.AsSpan(li * MerkleHasher.HashSize, MerkleHasher.HashSize),
+                    Math.Min(MerkleHasher.LeafSize, p.Length - li * MerkleHasher.LeafSize));
+        }
+        var (fileRoot, pieceLayerHashes) = merkle.Finish();
+        return hybrid
+            ? AssembleHybridSingleFile(name, length, pieceLength, pieces.Select(p => p.V1!).ToArray(), fileRoot, pieceLayerHashes, options)
+            : AssembleV2Torrent(name, length, pieceLength, fileRoot, pieceLayerHashes, options);
+    }
+
+    /// <summary>
+    /// A multi-file v1 torrent made from JS Blobs or Files (browser), hashed in JS like <see cref="CreateFromBlobAsync"/>:
+    /// the content never enters the .NET heap. The result is byte for byte what <see cref="CreateFromMultipleFiles"/>
+    /// makes for the same files in the same order.
+    /// </summary>
+    /// <param name="files">In torrent order: <c>path</c> inside the torrent (forward slashes) and the file's Blob.</param>
+    /// <remarks>v1 only, like <see cref="CreateFromFilePathsAsync"/>: v2 and hybrid multi-file torrents align every file to
+    /// a piece boundary, which a single concatenated stream of pieces does not; use <see cref="CreateFromMultipleStreamsAsync"/>.</remarks>
+    public static async Task<(byte[] torrentBytes, TorrentMetadata metadata)> CreateFromBlobsAsync(
+        string torrentName, (string path, SpawnDev.SpawnJS.JSObjects.Blob blob)[] files, TorrentCreatorOptions? options = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(torrentName)) throw new ArgumentException("torrentName is required", nameof(torrentName));
+        if (files == null || files.Length == 0) throw new ArgumentException("A torrent needs at least one file.", nameof(files));
+        options ??= new TorrentCreatorOptions();
+        if (options.MetaVersion == 2 || options.Hybrid)
+            throw new ArgumentException("CreateFromBlobsAsync makes v1 torrents; use CreateFromMultipleStreamsAsync for v2 or hybrid.", nameof(options));
+
+        var lengths = files.Select(f => f.blob.Size).ToArray();
+        long totalLength = lengths.Sum();
+        int pieceLength = options.PieceLength > 0 ? options.PieceLength : CalculatePieceLength(totalLength);
+        // Pieces span file boundaries in v1, so hash the files as one: a Blob of Blobs is a JS concatenation by
+        // reference, no bytes copied.
+        using var all = new SpawnDev.SpawnJS.JSObjects.Blob(files.Select(f => f.blob));
+        var pieces = await BlobPieces.HashAllAsync(all, totalLength, pieceLength,
+            options.HashAlgorithm == "SHA-256" ? "SHA-256" : "SHA-1", leaves: false, ct);
+
+        var torrentFiles = new TorrentFileInfo[files.Length];
+        long offset = 0;
+        for (int i = 0; i < files.Length; i++)
+        {
+            torrentFiles[i] = new TorrentFileInfo { Path = files[i].path, Name = System.IO.Path.GetFileName(files[i].path), Length = lengths[i], Offset = offset };
+            offset += lengths[i];
+        }
+        return BuildTorrent(torrentName, totalLength, pieceLength, pieces.Select(p => p.V1!).ToList(), options, torrentFiles);
+    }
+
     /// <summary>Assemble the .torrent bytes + metadata (v1 info dict, SHA-1 infohash) from already-computed
     /// piece hashes. Reused by Lazy-Hash finalization so a lazily-built torrent gets a byte-identical infohash to
     /// an eager <see cref="CreateFromStreamAsync"/> of the same bytes (same assembler, same inputs).</summary>

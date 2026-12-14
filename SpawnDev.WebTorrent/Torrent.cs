@@ -2166,7 +2166,7 @@ public partial class Torrent : IAsyncDisposable
             foreach (var req in wire.Requests.ToArray())
                 wire.Cancel(req.Piece, req.Offset, req.Length);
         }
-        _ = PersistStateAsync();
+        QueuePersist(PersistStateAsync); // tracked: WhenPersistedAsync covers it, so a reload cannot lose a pause
     }
 
     public void Resume()
@@ -2185,7 +2185,7 @@ public partial class Torrent : IAsyncDisposable
         RefreshSelectedPieceAccounting();
         UpdatePartialSeedState();
         UpdateWires();
-        _ = PersistStateAsync();
+        QueuePersist(PersistStateAsync); // tracked: WhenPersistedAsync covers it, so a reload cannot lose a pause
     }
 
     // ========================

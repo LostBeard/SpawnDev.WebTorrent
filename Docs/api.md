@@ -102,6 +102,25 @@ var torrent = await client.SeedAsync("dataset", new[]
 });
 ```
 
+#### `SeedAsync(string name, Blob blob, TorrentCreatorOptions? opts = null, AddTorrentOptions? addOpts = null, CancellationToken ct = default)`
+
+Browser. Seed a JS `Blob` or `File` (a file picker, a drop, OPFS, a `fetch` response) without copying it into .NET: each piece is
+read with `blob.slice()` and hashed in JS by SubtleCrypto, then stored as a Uint8Array. Only the digests cross into .NET, and
+memory is a few pieces however large the file. v1, v2 or hybrid by `opts`. The Blob is read twice (hash, then store), because the
+store's location depends on the info hash.
+
+```csharp
+using var file = await fileHandle.GetFile();
+var torrent = await client.SeedAsync(file.Name, file);
+```
+
+#### `SeedAsync(string torrentName, (string path, Blob blob)[] files, ...)`
+
+Browser. Several Blobs or Files as one v1 torrent, without copying them into .NET.
+
+`TorrentCreator.CreateFromBlobAsync` / `CreateFromBlobsAsync` make the same `.torrent` without seeding it, byte-identical to
+`CreateFromStreamAsync` / `CreateFromMultipleFiles` for the same bytes.
+
 #### `RemoveAsync(Torrent torrent)` / `RemoveAsync(string infoHash)`
 
 Remove a torrent. Disposes all connections and resources.
@@ -143,9 +162,16 @@ client.UseExtension((wire) =>
 
 Wire up the service worker stream handler so `file.StreamURL` works.
 
+#### `InitStorageAsync()`
+
+Call once at startup when using persistent storage. Restores the persisted torrents, migrates them to the configured
+`StorageLayout` (no re-download), and makes every later `AddAsync` wait for it, so an add cannot overtake the restore and
+re-download a cached torrent. Restored torrents come back paused; with `ResumeRestoredTorrents = true` (option or property),
+every torrent the user had not paused is resumed after the migration, which is what a torrent client app wants.
+
 #### `RestoreFromStorageAsync()`
 
-Restore previously persisted torrents from OPFS/filesystem storage.
+Restore previously persisted torrents from OPFS/filesystem storage, all paused. Prefer `InitStorageAsync()`.
 
 #### `EnsureTcpListenerAsync(int port = 0, IPAddress? address = null)`
 

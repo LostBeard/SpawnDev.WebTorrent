@@ -93,11 +93,11 @@
                     <div>
                         <label class="qb-label">Torrent Name</label>
                         <input type="text" class="qb-input" placeholder="@(_files.Count > 0 ? _files[0].Name : "auto")"
-                               @bind="_options.Name" />
+                               @bind="_name" />
                     </div>
                     <div>
                         <label class="qb-label">Comment</label>
-                        <textarea class="qb-input" rows="2" @bind="_options.Comment"></textarea>
+                        <textarea class="qb-input" rows="2" @bind="_comment"></textarea>
                     </div>
                     <div>
                         <label class="qb-label">Trackers (one per line)</label>
@@ -109,10 +109,12 @@
                         <textarea class="qb-input" rows="2" @bind="_webSeeds"></textarea>
                     </div>
                     <div>
-                        <label class="qb-label">Hash Algorithm</label>
-                        <select class="qb-input" @bind="_options.HashAlgorithm">
-                            <option value="SHA-256">SHA-256 (recommended)</option>
-                            <option value="SHA-1">SHA-1 (legacy)</option>
+                        <label class="qb-label">Format</label>
+                        <select class="qb-input" @bind="_format">
+                            <option value="v1-sha1">v1, SHA-1 (works with every client)</option>
+                            <option value="hybrid">Hybrid v1 + v2 (single file)</option>
+                            <option value="v2">v2 only, BEP 52 (single file)</option>
+                            <option value="v1-sha256">v1, SHA-256 (SpawnDev clients only)</option>
                         </select>
                     </div>
                     <div style="display:flex;gap:16px;">
@@ -148,13 +150,13 @@
     [Parameter] public bool Visible { get; set; }
     [Parameter] public EventCallback OnClose { get; set; }
 
+    // Files are kept as JS Blobs (the picked File itself, or a fetched Blob): their bytes stay in JS and are read a
+    // piece at a time by the creator and the store. Nothing here ever copies a file into a .NET byte[].
     private List<FileEntry> _files = new();
-    private TorrentCreatorOptions _options = new()
-    {
-        HashAlgorithm = "SHA-256",
-        CreatedBy = "SpawnDev.WebTorrent",
-    };
-    private string _trackers = "wss://hub.spawndev.com:44365/announce";
+    private string _name = "";
+    private string _comment = "";
+    private string _format = "v1-sha1";
+    private string _trackers = "wss://hub.spawndev.com:44365/announce\nwss://tracker.openwebtorrent.com";
     private string _webSeeds = "";
     private bool _private;
     private bool _startSeeding = true;
@@ -172,7 +174,7 @@
         public string Name { get; set; } = "";
         public string Path { get; set; } = "";
         public long Size { get; set; }
-        public byte[]? Data { get; set; }
+        public Blob Blob { get; set; } = null!;
     }
 
     protected override void OnInitialized()
@@ -183,7 +185,7 @@
 
     private async Task Close()
     {
-        _files.Clear();
+        ClearFiles();
         _statusMessage = "";
         _creating = false;
         await OnClose.InvokeAsync();
@@ -199,9 +201,8 @@
             for (int i = 0; i < handles.Length; i++)
             {
                 using var handle = handles[i];
-                using var file = await handle.GetFile();
-                var data = await ReadFileToBytes(file);
-                _files.Add(new FileEntry { Name = file.Name, Path = file.Name, Size = data.Length, Data = data });
+                var file = await handle.GetFile();
+                _files.Add(new FileEntry { Name = file.Name, Path = file.Name, Size = file.Size, Blob = file });
             }
             StateHasChanged();
         }
@@ -236,9 +237,8 @@
             if (entry.Kind == "file")
             {
                 using var fileHandle = entry.ToFileSystemFileHandle();
-                using var file = await fileHandle.GetFile();
-                var data = await ReadFileToBytes(file);
-                _files.Add(new FileEntry { Name = file.Name, Path = $"{basePath}/{file.Name}", Size = data.Length, Data = data });
+                var file = await fileHandle.GetFile();
+                _files.Add(new FileEntry { Name = file.Name, Path = $"{basePath}/{file.Name}", Size = file.Size, Blob = file });
             }
             else if (entry.Kind == "directory")
             {
@@ -257,18 +257,19 @@
         StateHasChanged();
         try
         {
-            using var http = new HttpClient();
-            using var response = await http.GetAsync(_urlInput, HttpCompletionOption.ResponseHeadersRead);
-            response.EnsureSuccessStatusCode();
-            var data = await response.Content.ReadAsByteArrayAsync();
+            // fetch() into a JS Blob: the download never passes through .NET memory.
+            using var response = await JS.Fetch(_urlInput);
+            if (!response.Ok) throw new Exception($"HTTP {response.Status}");
+            var blob = await response.Blob();
             var uri = new Uri(_urlInput);
             var name = Uri.UnescapeDataString(uri.Segments.LastOrDefault()?.TrimEnd('/') ?? "download.bin");
-            _files.Add(new FileEntry { Name = name, Path = name, Size = data.Length, Data = data });
+            _files.Add(new FileEntry { Name = name, Path = name, Size = blob.Size, Blob = blob });
+            // The source URL's folder becomes a web seed, so the torrent can always fall back to it.
             var basePath = string.Join("/", uri.Segments.Take(uri.Segments.Length - 1));
             var baseUrl = $"{uri.Scheme}://{uri.Authority}{basePath}".TrimEnd('/');
             if (!string.IsNullOrWhiteSpace(_webSeeds) && !_webSeeds.EndsWith("\n")) _webSeeds += "\n";
             if (!_webSeeds.Contains(baseUrl)) _webSeeds += baseUrl;
-            SetStatus($"Downloaded {name} ({FormatSize(data.Length)})", false);
+            SetStatus($"Downloaded {name} ({FormatSize(blob.Size)})", false);
             _urlInput = "";
             _showUrlInput = false;
         }
@@ -277,63 +278,74 @@
     }
 
     private async Task OnUrlKeyDown(KeyboardEventArgs e) { if (e.Key == "Enter") await AddFromUrl(); }
-    private void RemoveFile(FileEntry file) { _files.Remove(file); StateHasChanged(); }
-    private void ClearFiles() { _files.Clear(); StateHasChanged(); }
+    private void RemoveFile(FileEntry file) { _files.Remove(file); file.Blob.Dispose(); StateHasChanged(); }
+    private void ClearFiles() { foreach (var f in _files) f.Blob.Dispose(); _files.Clear(); }
+
+    private TorrentCreatorOptions BuildOptions()
+    {
+        var trackerList = _trackers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var webSeedList = _webSeeds.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        // A fresh options object every time: one kept across creations carried the last torrent's name into the next.
+        return new TorrentCreatorOptions
+        {
+            Comment = string.IsNullOrWhiteSpace(_comment) ? null : _comment,
+            Trackers = trackerList.Length > 0 ? trackerList : new[] { "wss://hub.spawndev.com:44365/announce" },
+            WebSeeds = webSeedList,
+            IsPrivate = _private,
+            CreatedBy = "SpawnDev.WebTorrent",
+            HashAlgorithm = _format == "v1-sha256" ? "SHA-256" : "SHA-1",
+            MetaVersion = _format is "v2" or "hybrid" ? 2 : 1,
+            Hybrid = _format == "hybrid",
+        };
+    }
 
     private async Task OnCreateTorrent()
     {
         if (_files.Count == 0) return;
+        if (_files.Count > 1 && _format is "v2" or "hybrid")
+        {
+            SetStatus("v2 and hybrid are single-file here; pick a v1 format for several files.", true);
+            return;
+        }
         _creating = true;
-        _createProgress = "preparing...";
+        _createProgress = "hashing pieces...";
         _statusMessage = "";
         StateHasChanged();
         try
         {
-            var trackerList = _trackers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(t => !string.IsNullOrWhiteSpace(t)).ToArray();
-            var webSeedList = _webSeeds.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Where(w => !string.IsNullOrWhiteSpace(w)).ToArray();
-            _options.Trackers = trackerList.Length > 0 ? trackerList : new[] { "wss://hub.spawndev.com:44365/announce" };
-            _options.WebSeeds = webSeedList;
-            _options.IsPrivate = _private;
-
+            var options = BuildOptions();
+            Torrent? torrent = null;
+            TorrentMetadata? metadata = null;
+            byte[]? torrentBytes = null;
             if (_files.Count == 1)
             {
-                var file = _files[0];
-                if (string.IsNullOrWhiteSpace(_options.Name)) _options.Name = file.Name;
-                _createProgress = "hashing pieces...";
-                StateHasChanged();
-                var (torrentBytes, metadata) = TorrentCreator.CreateFromBytes(_options.Name, file.Data!, _options);
-                if (_startSeeding)
-                {
-                    _createProgress = "seeding...";
-                    StateHasChanged();
-                    await Client.SeedAsync(_options.Name, file.Data!, _options);
-                }
-                SetStatus($"Created: {metadata.Name} ({FormatSize(metadata.TotalLength)}, {metadata.PieceCount} pieces, {_options.HashAlgorithm})", false);
+                var name = string.IsNullOrWhiteSpace(_name) ? _files[0].Name : _name.Trim();
+                if (_startSeeding) torrent = await Client.SeedAsync(name, _files[0].Blob, options);
+                else (torrentBytes, metadata) = await TorrentCreator.CreateFromBlobAsync(name, _files[0].Blob, options);
             }
             else
             {
-                var torrentName = string.IsNullOrWhiteSpace(_options.Name)
-                    ? System.IO.Path.GetDirectoryName(_files[0].Path)?.Split('/', '\\').FirstOrDefault() ?? "torrent"
-                    : _options.Name;
-                var filesArray = _files.Select(f => (f.Path, f.Data!)).ToArray();
-                _createProgress = "hashing pieces...";
-                StateHasChanged();
-                if (_startSeeding)
-                {
-                    _createProgress = "seeding...";
-                    StateHasChanged();
-                    var torrent = await Client.SeedAsync(torrentName, filesArray, _options);
-                    SetStatus($"Created: {torrent.Name} ({FormatSize(torrent.Length)}, {torrent.PieceCount} pieces, {torrent.Files?.Length ?? 0} files)", false);
-                }
-                else
-                {
-                    var (torrentBytes, metadata) = TorrentCreator.CreateFromMultipleFiles(torrentName, filesArray, _options);
-                    SetStatus($"Created: {metadata.Name} ({FormatSize(metadata.TotalLength)}, {metadata.PieceCount} pieces, {metadata.Files.Length} files)", false);
-                }
+                var torrentName = string.IsNullOrWhiteSpace(_name)
+                    ? (_files[0].Path.Contains('/') ? _files[0].Path.Split('/')[0] : "torrent")
+                    : _name.Trim();
+                var files = _files.Select(f => (f.Path, f.Blob)).ToArray();
+                if (_startSeeding) torrent = await Client.SeedAsync(torrentName, files, options);
+                else (torrentBytes, metadata) = await TorrentCreator.CreateFromBlobsAsync(torrentName, files, options);
             }
-            _files.Clear();
+
+            if (torrent != null)
+            {
+                SetStatus($"Seeding: {torrent.Name} ({FormatSize(torrent.Length)}, {torrent.PieceCount} pieces, {torrent.Files?.Length ?? 0} files)", false);
+            }
+            else if (torrentBytes != null && metadata != null)
+            {
+                // Not seeding: hand the .torrent file to the user rather than dropping it.
+                using var blob = new Blob(new[] { torrentBytes }, new BlobOptions { Type = "application/x-bittorrent" });
+                await blob.StartDownload($"{metadata.Name}.torrent");
+                SetStatus($"Created {metadata.Name}.torrent ({FormatSize(metadata.TotalLength)}, {metadata.PieceCount} pieces)", false);
+            }
+            ClearFiles();
+            _name = "";
             await Task.Delay(1500);
             await Close();
         }
@@ -342,13 +354,6 @@
     }
 
     private void SetStatus(string msg, bool isError) { _statusMessage = msg; _statusIsError = isError; }
-
-    private async Task<byte[]> ReadFileToBytes(File file)
-    {
-        using var arrayBuffer = await file.ArrayBuffer();
-        using var uint8 = new Uint8Array(arrayBuffer);
-        return uint8.ReadBytes();
-    }
 
     private static string FormatSize(long bytes)
     {

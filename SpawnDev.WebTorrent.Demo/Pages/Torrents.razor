@@ -32,7 +32,7 @@
                     <button class="qb-chip" @onclick="() => QuickAdd(magnet)" title="@name">@name</button>
                 }
                 <button class="qb-chip" @onclick="SeedTestData" title="Seed random test data">Seed Test</button>
-                <button class="qb-chip" @onclick="SeedFileFromPicker" title="Seed a file from disk">Seed File</button>
+                <button class="qb-chip" @onclick="SeedFileFromPicker" title="Seed one or more files from disk">Seed File</button>
             </div>
         </div>
         <div class="qb-toolbar-actions">
@@ -438,7 +438,7 @@
         <span class="qb-speed-up">&#x25B2; @FormatSpeed(_globalUpSpeed)</span>
         <span>DL: @FormatSize(Client.Torrents.Sum(t => t.Downloaded))</span>
         <span>UL: @FormatSize(Client.Torrents.Sum(t => t.Uploaded))</span>
-        <span style="margin-left:auto;">Storage: MEM</span>
+        <span style="margin-left:auto;" title="Where downloaded data is kept">Storage: @StorageLabel</span>
         <span>Peer ID: @_peerIdStr</span>
         <span>v@_version</span>
     </div>
@@ -601,7 +601,7 @@
     private double _globalDownSpeed;
     private double _globalUpSpeed;
     private string _peerIdStr = "";
-    private string _version = "3.0.0-rc.2";
+    private static readonly string _version = typeof(WebTorrentClient).Assembly.GetName().Version?.ToString(3) ?? "";
     private Timer? _refreshTimer;
 
     // Context menu
@@ -681,7 +681,7 @@
             _peerIdStr = Client.PeerId[..Math.Min(16, Client.PeerId.Length)];
         }
 
-        // Initialize settings display from current state (localStorage restore happens in OnAfterRenderAsync)
+        // Initialize settings display from current state (the localStorage restore below overrides it)
         var dlRate = Client.DownloadRateLimiter.Rate;
         var ulRate = Client.UploadRateLimiter.Rate;
         _settingsDlLimit = dlRate <= 0 ? 0 : dlRate / 1024;
@@ -704,13 +704,12 @@
             await InvokeAsync(StateHasChanged);
         }, null, 1000, 1000);
 
-        // Restore settings from localStorage (deferred - JS interop not available in OnInitialized)
-        _ = Task.Run(async () =>
+        // Restore settings from localStorage. SpawnJS interop is synchronous and ready here.
         {
-            await Task.Delay(100); // wait for Blazor JS interop to be ready
             try
             {
-                var json = await JS.CallAsync<string, string?>("localStorage.getItem", "webtorrent-settings");
+                using var storage = JS.Get<Storage>("localStorage");
+                var json = storage.GetItem("webtorrent-settings");
                 if (!string.IsNullOrEmpty(json))
                 {
                     var settings = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, System.Text.Json.JsonElement>>(json);
@@ -732,7 +731,7 @@
                 }
             }
             catch { }
-        });
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -859,20 +858,37 @@
         try
         {
             using var window = JS.Get<Window>("window");
-            using var handles = await window.ShowOpenFilePicker(new ShowOpenFilePickerOptions { Multiple = false });
+            using var handles = await window.ShowOpenFilePicker(new ShowOpenFilePickerOptions { Multiple = true });
             if (handles == null || handles.Length == 0) return;
-            using var handle = handles[0];
-            using var file = await handle.GetFile();
-            using var arrayBuffer = await file.ArrayBuffer();
-            using var uint8 = new Uint8Array(arrayBuffer);
-            var data = uint8.ReadBytes();
-            var torrent = await Client.SeedAsync(file.Name, data, new TorrentCreatorOptions
+            // Seed from the File objects themselves: the library reads and hashes them a piece at a time in JS, so a
+            // file of any size is shared without ever being copied into .NET memory.
+            var files = new List<File>();
+            try
             {
-                Trackers = new[] { "wss://hub.spawndev.com:44365/announce", "wss://tracker.openwebtorrent.com" },
-            });
-            _selected = torrent;
-            AddLog($"Seeding file: {torrent.Name} ({FormatSize(torrent.Length)})", "qb-log-done");
-            StateHasChanged();
+                for (int i = 0; i < handles.Length; i++)
+                {
+                    using var handle = handles[i];
+                    files.Add(await handle.GetFile());
+                }
+                var options = new TorrentCreatorOptions
+                {
+                    Trackers = new[] { "wss://hub.spawndev.com:44365/announce", "wss://tracker.openwebtorrent.com" },
+                    HashAlgorithm = "SHA-1", // standard v1: any WebTorrent or BitTorrent client can download it
+                };
+                AddLog($"Hashing {files.Count} file(s), {FormatSize(files.Sum(f => f.Size))}...", "qb-log-piece");
+                StateHasChanged();
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var torrent = files.Count == 1
+                    ? await Client.SeedAsync(files[0].Name, files[0], options)
+                    : await Client.SeedAsync($"{files[0].Name} + {files.Count - 1} more", files.Select(f => (f.Name, (Blob)f)).ToArray(), options);
+                _selected = torrent;
+                AddLog($"Seeding: {torrent.Name} ({FormatSize(torrent.Length)}, {torrent.PieceCount} pieces) in {sw.Elapsed.TotalSeconds:0.0} s. Copy its magnet link from the General tab.", "qb-log-done");
+                StateHasChanged();
+            }
+            finally
+            {
+                foreach (var f in files) f.Dispose();
+            }
         }
         catch (Exception ex)
         {
@@ -927,7 +943,8 @@
                 ["defaultTrackers"] = _settingsTrackers,
             };
             var json = System.Text.Json.JsonSerializer.Serialize(settings);
-            await JS.CallVoidAsync("localStorage.setItem", "webtorrent-settings", json);
+            using var storage = JS.Get<Storage>("localStorage");
+            storage.SetItem("webtorrent-settings", json);
         }
         catch { }
 
@@ -985,16 +1002,9 @@
         if (torrent.TorrentFileBytes == null) return;
         try
         {
-            var base64 = Convert.ToBase64String(torrent.TorrentFileBytes);
             var fileName = $"{torrent.DisplayName}.torrent";
-            await JS.CallVoidAsync("eval", $@"
-                var a = document.createElement('a');
-                a.href = 'data:application/x-bittorrent;base64,{base64}';
-                a.download = '{fileName.Replace("'", "\\'")}';
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-            ");
+            using var blob = new Blob(new[] { torrent.TorrentFileBytes }, new BlobOptions { Type = "application/x-bittorrent" });
+            await blob.StartDownload(fileName);
             AddLog($"Exported: {fileName}", "");
         }
         catch (Exception ex)
@@ -1008,7 +1018,9 @@
         if (string.IsNullOrEmpty(text)) return;
         try
         {
-            await JS.CallVoidAsync("navigator.clipboard.writeText", text);
+            using var navigator = JS.Get<Navigator>("navigator");
+            using var clipboard = navigator.Clipboard;
+            await clipboard.WriteText(text);
             ShowToast("Copied to clipboard");
         }
         catch
@@ -1029,8 +1041,8 @@
 
         try
         {
-            // Use service worker streaming URL — supports seeking and streams while downloading.
-            // No need to wait for file.Done — pieces download on demand as the media plays.
+            // Use service worker streaming URL - supports seeking and streams while downloading.
+            // No need to wait for file.Done - pieces download on demand as the media plays.
             var streamUrl = file.StreamURL;
             if (!string.IsNullOrEmpty(streamUrl))
             {
@@ -1040,11 +1052,11 @@
             }
             else
             {
-                // Fallback for desktop or when SW not available: blob URL (requires full download)
+                // Fallback when the service worker is not available: a blob URL (needs the whole file). BlobAsync
+                // assembles it from the stored pieces in JS; the bytes do not pass through .NET.
                 if (!file.Done) { AddLog("File not complete and streaming not available", "qb-log-err"); _showMediaModal = false; return; }
-                var fileIndex = System.Array.IndexOf(torrent.Files, file);
-                var data = await torrent.ReadFileAsync(fileIndex);
-                using var blob = new Blob(new[] { data }, new BlobOptions { Type = file.Type });
+                using var blob = await file.BlobAsync();
+                if (blob == null) { AddLog("Could not read the file from storage", "qb-log-err"); _showMediaModal = false; return; }
                 _mediaBlobUrl = URL.CreateObjectURL(blob);
                 _mediaType = file.Type.StartsWith("video") ? "video" : file.Type.StartsWith("audio") ? "audio" : "image";
                 AddLog($"Playing: {file.Name} ({FormatSize(file.Length)})", "qb-log-done");
@@ -1081,11 +1093,10 @@
         try
         {
             AddLog($"Reading file: {file.Name}...", "qb-log-piece");
-            var data = await torrent.ReadFileAsync(fileIndex);
-            using var blob = new Blob(new[] { data }, new BlobOptions { Type = file.Type });
-            var url = URL.CreateObjectURL(blob);
-            var safeName = file.Name.Replace("'", "\\'");
-            await JS.CallVoidAsync("eval", $"var a=document.createElement('a');a.href='{url}';a.download='{safeName}';document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL('{url}')");
+            // The Blob is built from the stored pieces in JS: the file never passes through .NET memory.
+            using var blob = await file.BlobAsync();
+            if (blob == null) throw new Exception("the file could not be read from storage");
+            await blob.StartDownload(file.Name);
             AddLog($"Downloaded: {file.Name} ({FormatSize(file.Length)})", "qb-log-done");
         }
         catch (Exception ex)
@@ -1238,12 +1249,15 @@
         return $"{seconds / 86400}d {(seconds % 86400) / 3600}h";
     }
 
+    private string StorageLabel => Client.AsyncFileSystem == null ? "Memory"
+        : Client.StorageLayout == TorrentStorageLayout.ContentFiles ? "OPFS (files)" : "OPFS (pieces)";
+
     private static string GetStatusText(Torrent t)
     {
         if (t.Destroyed) return "Destroyed";
         if (t.Paused) return "Paused";
         if (!t.HasMetadata) return "Fetching metadata...";
-        if (t.Done) return "Seeding";
+        if (t.Done) return t.IsPartialSeed ? "Seeding (partial)" : "Seeding";
         if (t.DownloadSpeed > 0) return "Downloading";
         return "Stalled";
     }

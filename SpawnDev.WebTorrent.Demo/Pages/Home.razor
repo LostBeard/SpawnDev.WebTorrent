@@ -1,108 +1,134 @@
 @page "/"
+@using SpawnDev.WebTorrent
 
-<PageTitle>SpawnDev.WebTorrent — Decentralized Model Delivery</PageTitle>
+<PageTitle>SpawnDev.WebTorrent - BitTorrent for .NET in the browser and on the desktop</PageTitle>
 
 <div class="hero-section">
     <div class="hero-content">
         <h1 class="hero-title">
             <span class="gradient-text">SpawnDev.WebTorrent</span>
         </h1>
-        <p class="hero-subtitle">Pure C# BitTorrent. Desktop + Browser. Zero JavaScript. 17 BEPs. AI Agent Communication.</p>
+        <p class="hero-subtitle">BitTorrent and WebTorrent in C#. One library for Blazor WebAssembly and .NET desktop.</p>
         <p class="hero-description">
-            A complete BitTorrent/WebTorrent implementation in C# — client, server, tracker, DHT, and AI agent pub/sub.
-            17 BEPs, real WebRTC P2P, DHT mutable items for shared AI state, media streaming with seeking.
-            Runs on .NET desktop (WPF + SIPSorcery) and Blazor WebAssembly (SpawnDev.SpawnJS).
-            Built for decentralized AI model delivery and distributed compute: every device becomes a peer.
+            Client, tracker, DHT and web seeds, written in C# with no JavaScript torrent library underneath.
+            In the browser it talks WebRTC to other browsers and to desktop peers, keeps torrents in the browser's
+            private file system (OPFS), and plays video while it downloads. On the desktop it adds TCP, UDP trackers
+            and the mainline DHT. Everything on this site runs inside your browser tab.
         </p>
         <div class="hero-buttons">
             <a href="torrents" class="btn btn-primary btn-lg">
-                <span class="btn-icon">&#x1F517;</span> Try Torrent Client
+                <span class="btn-icon">&#x1F517;</span> Open the Torrent Client
             </a>
             <a href="tests" class="btn btn-secondary btn-lg">
-                <span class="btn-icon">&#x1F9EA;</span> Run Tests
+                <span class="btn-icon">&#x1F9EA;</span> Run the Tests
             </a>
             <a href="https://github.com/LostBeard/SpawnDev.WebTorrent" target="_blank" class="btn btn-secondary btn-lg">
                 <span class="btn-icon">&#x1F4E6;</span> GitHub
             </a>
-            <a href="https://hub.spawndev.com:44365/" target="_blank" class="btn btn-secondary btn-lg">
-                <span class="btn-icon">&#x1F310;</span> Live Server
+            <a href="https://www.nuget.org/packages/SpawnDev.WebTorrent" target="_blank" class="btn btn-secondary btn-lg">
+                <span class="btn-icon">&#x1F4E5;</span> NuGet
             </a>
         </div>
 
         <div class="stats-banner">
-            <div class="stat-item"><span class="stat-num">15</span><span class="stat-desc">BEPs</span></div>
-            <div class="stat-item"><span class="stat-num">24</span><span class="stat-desc">Core Files</span></div>
-            <div class="stat-item"><span class="stat-num">5.5K</span><span class="stat-desc">LOC</span></div>
-            <div class="stat-item"><span class="stat-num">4</span><span class="stat-desc">Transports</span></div>
-            <div class="stat-item"><span class="stat-num">4</span><span class="stat-desc">Trackers</span></div>
-            <div class="stat-item"><span class="stat-num">2</span><span class="stat-desc">Platforms</span></div>
+            <div class="stat-item"><span class="stat-num">v@(Version)</span><span class="stat-desc">This Build</span></div>
+            <div class="stat-item"><span class="stat-num">19</span><span class="stat-desc">BEPs</span></div>
+            <div class="stat-item"><span class="stat-num">1,100+</span><span class="stat-desc">Tests</span></div>
+            <div class="stat-item"><span class="stat-num">v1 + v2</span><span class="stat-desc">Torrents</span></div>
+            <div class="stat-item"><span class="stat-num">2</span><span class="stat-desc">Runtimes</span></div>
+        </div>
+    </div>
+</div>
+
+<div class="code-section">
+    <h2 class="section-title">Try It</h2>
+    <div class="steps-container">
+        <div class="step">
+            <div class="step-number">1</div>
+            <div class="step-content">
+                <h3>Stream a film while it downloads</h3>
+                <p>Open the <a href="torrents">Torrent Client</a> and click <strong>Sintel</strong>. When the file list appears,
+                press play on the video. It starts in seconds and you can seek anywhere: the pieces you are watching are
+                fetched first, from browser peers and from the webtorrent.io web seed.</p>
+            </div>
+        </div>
+        <div class="step">
+            <div class="step-number">2</div>
+            <div class="step-content">
+                <h3>Share a file from your computer</h3>
+                <p>Click <strong>Seed File</strong> and pick one or more files. They are hashed in your browser and you get a
+                magnet link. Paste that link into this page in another browser or on another device, and watch the file
+                arrive peer to peer. The files are read straight from disk: even a multi-gigabyte file never has to fit in memory.</p>
+            </div>
+        </div>
+        <div class="step">
+            <div class="step-number">3</div>
+            <div class="step-content">
+                <h3>Close the tab and come back</h3>
+                <p>Torrents survive a reload. They are stored in OPFS as ordinary files and folders, so a finished download
+                opens instantly next time and keeps seeding to everyone else.</p>
+            </div>
         </div>
     </div>
 </div>
 
 <div class="features-section">
-    <h2 class="section-title">Why P2P Model Delivery?</h2>
-    <div class="problem-card">
-        <p>AI models are <strong>big</strong> — 100MB to 2GB+. CDNs can't scale when every user downloads the same model.
-        SpawnDev.WebTorrent turns every browser into a peer. The more users, the faster delivery.
-        HuggingFace serves the model <em>once</em> — the swarm handles the rest.</p>
-    </div>
-
-    <h2 class="section-title" style="margin-top: 3rem;">Architecture</h2>
+    <h2 class="section-title">What It Does</h2>
 
     <div class="features-grid features-grid-3">
         <div class="feature-card feature-highlight-p2p">
-            <div class="feature-icon">&#x1F517;</div>
-            <h3>Pure C# Client</h3>
-            <p>Full BitTorrent wire protocol, piece management, SHA-1 verification, WebRTC transport for browser peers, TCP for desktop. No JavaScript dependencies.</p>
-            <div class="feature-tag">SpawnDev.WebTorrent</div>
+            <div class="feature-icon">&#x1F3AC;</div>
+            <h3>Stream With Seeking</h3>
+            <p>A service worker serves each file at a URL that video, audio and image elements can play directly. Seeking jumps
+            the download to the pieces you need.</p>
         </div>
         <div class="feature-card feature-highlight-p2p">
-            <div class="feature-icon">&#x1F4E1;</div>
-            <h3>Tracker + Web Seed Server</h3>
-            <p>WebSocket tracker with WebRTC signaling relay. HTTP range request web seed (BEP 17/19). Reusable library — use it without HuggingFace.</p>
-            <div class="feature-tag">SpawnDev.WebTorrent.Server</div>
+            <div class="feature-icon">&#x1F4C2;</div>
+            <h3>Real Files in the Browser</h3>
+            <p>Downloads are written into the torrent's own files and folders in OPFS, not one file per piece. Measured on a
+            639 MB model: load time from cache went from 20.6 s to 8.8 s.</p>
         </div>
         <div class="feature-card feature-highlight-p2p">
-            <div class="feature-icon">&#x1F917;</div>
-            <h3>HuggingFace Proxy</h3>
-            <p>Fetches model files from HuggingFace CDN, caches locally, generates .torrent files on demand, serves as web seed. Optional extension.</p>
-            <div class="feature-tag">SpawnDev.WebTorrent.Server.HuggingFace</div>
-        </div>
-    </div>
-
-    <h2 class="section-title" style="margin-top: 3rem;">Key Features</h2>
-
-    <div class="features-grid features-grid-3">
-        <div class="feature-card">
-            <div class="feature-icon">&#x1F3AF;</div>
-            <h3>Random-Access Streaming</h3>
-            <p>Read any byte range from a torrent file as it downloads. Perfect for ML weight loading — stream weights directly to GPU.</p>
-        </div>
-        <div class="feature-card">
-            <div class="feature-icon">&#x1F4BE;</div>
-            <h3>Persistent Caching</h3>
-            <p>Downloaded pieces persist in OPFS (browser) or filesystem (desktop). Models load instantly on return visits.</p>
-        </div>
-        <div class="feature-card">
-            <div class="feature-icon">&#x1F6E1;</div>
-            <h3>Piece Verification</h3>
-            <p>Every piece is SHA-1/SHA-256 verified against the .torrent manifest. Corrupted data is rejected and re-requested automatically.</p>
+            <div class="feature-icon">&#x1F4E4;</div>
+            <h3>Seed Straight From Disk</h3>
+            <p><code>SeedAsync(name, file)</code> takes a browser <code>File</code> or <code>Blob</code>. Pieces are read and hashed
+            in JavaScript by the browser's native crypto and stored one at a time; the bytes never pass through .NET memory.</p>
         </div>
         <div class="feature-card">
             <div class="feature-icon">&#x26A1;</div>
-            <h3>Simple API</h3>
-            <p>WebTorrentClient handles everything: tracker connect, peer discovery, piece download, SHA verification, assembly. Add a magnet and go.</p>
+            <h3>Native Hashing</h3>
+            <p>Piece verification in the browser uses SubtleCrypto: 24 times faster than managed SHA-1 in WebAssembly, measured.
+            Every piece is checked before it is stored or shared.</p>
         </div>
         <div class="feature-card">
-            <div class="feature-icon">&#x1F30D;</div>
-            <h3>Desktop + Browser</h3>
-            <p>Same library runs on .NET console/desktop apps and Blazor WebAssembly. TCP transport for desktop, WebRTC for browser.</p>
+            <div class="feature-icon">&#x1F333;</div>
+            <h3>BitTorrent v2</h3>
+            <p>BEP 52 v2 and hybrid torrents: creating, parsing, Merkle verification and the hash request messages, tested against
+            libtorrent 2.0's own torrents. v1 peers can join hybrid swarms.</p>
         </div>
         <div class="feature-card">
-            <div class="feature-icon">&#x1F4CA;</div>
-            <h3>Bandwidth Respectful</h3>
-            <p>Configurable upload limits. Conservative defaults. Users choose how much they contribute. Nobody gets a surprise bandwidth bill.</p>
+            <div class="feature-icon">&#x1F9E9;</div>
+            <h3>Partial Seeding</h3>
+            <p>BEP 21: download only the files you select and keep seeding them. Trackers count you as a partial seed, not a
+            stalled leecher. Contributed by jasminsehic.</p>
+        </div>
+        <div class="feature-card">
+            <div class="feature-icon">&#x1F6E1;</div>
+            <h3>Through Strict NATs</h3>
+            <p>The tracker hands out temporary TURN credentials to peers it has seen announce, so two browsers that cannot
+            reach each other directly still connect, relayed by the hub.</p>
+        </div>
+        <div class="feature-card">
+            <div class="feature-icon">&#x1F310;</div>
+            <h3>DHT and Mutable Items</h3>
+            <p>Kademlia DHT on the desktop, with BEP 44/46 signed mutable items on the real DHT: publish data under a key that
+            anyone can read and only you can update.</p>
+        </div>
+        <div class="feature-card">
+            <div class="feature-icon">&#x1F5A5;</div>
+            <h3>Desktop Too</h3>
+            <p>The same API in console and WPF apps: TCP and WebRTC peers, HTTP/UDP/WebSocket trackers, local peer discovery,
+            and streaming seeding of files on disk.</p>
         </div>
     </div>
 </div>
@@ -114,16 +140,20 @@
         <div class="step">
             <div class="step-number">1</div>
             <div class="step-content">
-                <h3>Add a Torrent</h3>
-                <p>Add a magnet link or .torrent file — metadata resolves from peers automatically.</p>
+                <h3>Register the client</h3>
+                <p>Blazor WebAssembly, with OPFS storage and service-worker streaming.</p>
                 <div class="code-block">
-                    <pre><code><span class="keyword">var</span> client = <span class="keyword">new</span> <span class="type">WebTorrentClient</span>();
+                    <pre><code>builder.Services.<span class="method">AddAsyncFileSystem</span>();
+builder.Services.<span class="method">AddSingleton</span>&lt;<span class="type">ServiceWorkerStreamHandler</span>&gt;();
+builder.Services.<span class="method">AddSingleton</span>(sp =&gt; <span class="keyword">new</span> <span class="type">WebTorrentClient</span>(<span class="keyword">new</span> <span class="type">WebTorrentClientOptions</span>
+{
+    AsyncFileSystem = sp.<span class="method">GetRequiredService</span>&lt;<span class="type">IAsyncFS</span>&gt;(),
+    StreamHandler = sp.<span class="method">GetRequiredService</span>&lt;<span class="type">ServiceWorkerStreamHandler</span>&gt;(),
+    StorageLayout = <span class="type">TorrentStorageLayout</span>.ContentFiles,
+}));
 
-<span class="comment">// Add by magnet — metadata fetched via ut_metadata (BEP 9)</span>
-<span class="keyword">var</span> torrent = client.<span class="method">Add</span>(<span class="string">"magnet:?xt=urn:btih:..."</span>);
-
-<span class="comment">// Or seed your own data</span>
-<span class="keyword">var</span> seeded = <span class="keyword">await</span> client.<span class="method">SeedAsync</span>(<span class="string">"model.onnx"</span>, modelBytes);</code></pre>
+<span class="comment">// at startup: restore cached torrents before anything is added</span>
+<span class="keyword">await</span> client.<span class="method">InitStorageAsync</span>();</code></pre>
                 </div>
             </div>
         </div>
@@ -131,15 +161,16 @@
         <div class="step">
             <div class="step-number">2</div>
             <div class="step-content">
-                <h3>Read with Random Access</h3>
-                <p>Read any byte range — pieces download on demand as you read.</p>
+                <h3>Download, stream, read</h3>
+                <p>Pieces are fetched on demand as you read or play.</p>
                 <div class="code-block">
-                    <pre><code><span class="comment">// Read 64KB from offset 1MB — waits for needed pieces</span>
-<span class="keyword">var</span> chunk = <span class="keyword">await</span> torrent.<span class="method">ReadFileAsync</span>(
-    fileIndex: <span class="number">0</span>, offset: <span class="number">1_000_000</span>, length: <span class="number">65536</span>);
+                    <pre><code><span class="keyword">var</span> torrent = <span class="keyword">await</span> client.<span class="method">AddAsync</span>(<span class="string">"magnet:?xt=urn:btih:..."</span>, ct: timeout);
 
-<span class="comment">// Or read an entire file</span>
-<span class="keyword">var</span> data = <span class="keyword">await</span> torrent.<span class="method">ReadFileAsync</span>(<span class="number">0</span>);</code></pre>
+<span class="comment">// play it: the video element streams through the service worker</span>
+torrent.Files![<span class="number">0</span>].<span class="method">StreamTo</span>(videoElement);
+
+<span class="comment">// or read a byte range as a JS Uint8Array, never copied into .NET</span>
+<span class="keyword">using var</span> chunk = <span class="keyword">await</span> torrent.Files[<span class="number">0</span>].<span class="method">ReadUint8ArrayAsync</span>(offset, length);</code></pre>
                 </div>
             </div>
         </div>
@@ -147,16 +178,24 @@
         <div class="step">
             <div class="step-number">3</div>
             <div class="step-content">
-                <h3>Run Your Own Server</h3>
-                <p>Tracker + web seed + HuggingFace proxy in a few lines.</p>
+                <h3>Seed a file the user picked</h3>
+                <p>Hashed and stored from the <code>File</code> itself, a few pieces of memory however big it is.</p>
                 <div class="code-block">
-                    <pre><code><span class="keyword">var</span> tracker = <span class="keyword">new</span> <span class="type">TorrentTracker</span>();
-<span class="keyword">var</span> proxy = <span class="keyword">new</span> <span class="type">HuggingFaceProxy</span>();
+                    <pre><code><span class="keyword">var</span> seeded = <span class="keyword">await</span> client.<span class="method">SeedAsync</span>(file.Name, file);
+<span class="type">Console</span>.<span class="method">WriteLine</span>(seeded.MagnetUri);</code></pre>
+                </div>
+            </div>
+        </div>
 
-app.<span class="method">MapWebTorrentServer</span>(tracker);
-app.<span class="method">MapHuggingFaceProxy</span>(proxy);
-
-<span class="comment">// Clients download from peers first, fall back to your cached HF data</span></code></pre>
+        <div class="step">
+            <div class="step-number">4</div>
+            <div class="step-content">
+                <h3>Run your own tracker</h3>
+                <p>ASP.NET Core: a WebSocket tracker that also relays WebRTC signaling, plus an HTTP web seed.</p>
+                <div class="code-block">
+                    <pre><code>app.<span class="method">UseWebSockets</span>();
+<span class="keyword">var</span> tracker = app.<span class="method">UseRtcSignaling</span>(<span class="string">"/announce"</span>, <span class="keyword">new</span> <span class="type">TrackerServerOptions</span>());
+app.<span class="method">MapWebSeedServer</span>(<span class="keyword">new</span> <span class="type">WebSeedServer</span>(<span class="string">"seed-data"</span>));</code></pre>
                 </div>
             </div>
         </div>
@@ -164,33 +203,39 @@ app.<span class="method">MapHuggingFaceProxy</span>(proxy);
 </div>
 
 <div class="vision-section">
-    <h2 class="section-title">The Vision</h2>
+    <h2 class="section-title">Related</h2>
     <div class="vision-grid">
         <div class="vision-card">
-            <div class="vision-icon">&#x1F310;</div>
-            <h3>Swarm Training</h3>
-            <p>10,000 consumer GPUs donating idle cycles. TurboQuant-compressed gradients flowing through the DHT. Ed25519-signed updates via BEP 46. The volunteer supercomputer for AI — Folding@@Home for neural networks.</p>
+            <div class="vision-icon">&#x1F4E1;</div>
+            <h3><a href="https://github.com/LostBeard/SpawnDev.RTC" target="_blank">SpawnDev.RTC</a></h3>
+            <p>The WebRTC layer under every peer connection here: the browser's own WebRTC in Blazor, and a SIPSorcery fork on the
+            desktop, behind one API. Also the tracker and STUN/TURN server.</p>
         </div>
         <div class="vision-card">
             <div class="vision-icon">&#x1F9E0;</div>
-            <h3>AcceleratorType.P2P</h3>
-            <p>A 7th <a href="https://github.com/LostBeard/SpawnDev.ILGPU" style="color:#a78bfa">SpawnDev.ILGPU</a> backend that distributes kernels across connected devices via <code>SwarmCompute</code>. Same C# kernel code runs on 1 GPU or 10,000 GPUs. Transparently.</p>
+            <h3><a href="https://github.com/LostBeard/SpawnDev.ILGPU.ML" target="_blank">SpawnDev.ILGPU.ML</a></h3>
+            <p>GPU machine learning for .NET in the browser. Its <code>SpawnDev.ILGPU.ML.WebTorrent</code> package delivers model
+            weights with this library, straight from OPFS to the GPU.</p>
         </div>
         <div class="vision-card">
-            <div class="vision-icon">&#x1F91D;</div>
-            <h3>AI Agent Shared Memory</h3>
-            <p>BEP 46 DHT mutable items + <code>AgentChannel</code> pub/sub. Agents share KV cache, model weights, and coordination state via the BitTorrent DHT. No server. WebCrypto-signed. Browser-native.</p>
+            <div class="vision-icon">&#x1F4E1;</div>
+            <h3><a href="https://hub.spawndev.com:44365/" target="_blank">hub.spawndev.com</a></h3>
+            <p>Our public tracker and STUN/TURN server, running SpawnDev.WebTorrent.Server. This demo announces to it and to
+            tracker.openwebtorrent.com. Live numbers are on the <a href="stats">Server Stats</a> page.</p>
         </div>
     </div>
 </div>
 
 <footer class="demo-footer">
     <div class="footer-content">
-        <p>Built by <a href="https://github.com/LostBeard" target="_blank">Todd Tanner (@@LostBeard)</a> and the SpawnDev team.</p>
-        <p>Part of the <a href="https://github.com/LostBeard/SpawnDev.ILGPU.ML" target="_blank">SpawnDev.ILGPU.ML</a> ecosystem — GPU-accelerated ML inference for .NET.</p>
+        <p>Built by <a href="https://github.com/LostBeard" target="_blank">Todd Tanner (@@LostBeard)</a> and the SpawnDev crew.</p>
         <p>&copy; 2026 SpawnDev.WebTorrent Authors. MIT License.</p>
     </div>
 </footer>
+
+@code {
+    private static readonly string Version = typeof(WebTorrentClient).Assembly.GetName().Version?.ToString(3) ?? "";
+}
 
 <style>
     .demo-footer {

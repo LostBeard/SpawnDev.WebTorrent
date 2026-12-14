@@ -42,6 +42,9 @@ builder.Services.AddSingleton<WebTorrentClient>(sp =>
         StorageLayout = TorrentStorageLayout.ContentFiles,
         // A torrent client: after a reload, keep downloading and seeding whatever the user had not paused.
         ResumeRestoredTorrents = true,
+        // TURN credentials from WebSocket trackers that issue them (hub.spawndev.com does), so two peers that cannot
+        // reach each other directly still connect, relayed.
+        UseTrackerTurnCredentials = true,
     });
     // InitStorageAsync, not RestoreFromStorageAsync: it restores, migrates the layout, and makes every later
     // AddAsync wait for that, so an add that beats the restore cannot re-download a cached torrent.

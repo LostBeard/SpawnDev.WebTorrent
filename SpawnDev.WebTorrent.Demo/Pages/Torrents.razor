@@ -5,6 +5,7 @@
 @using Microsoft.AspNetCore.Components.Forms
 @inject SpawnJSRuntime JS
 @inject WebTorrentClient Client
+@inject NavigationManager Nav
 @implements IAsyncDisposable
 
 <PageTitle>Torrents - SpawnDev.WebTorrent</PageTitle>
@@ -204,6 +205,7 @@
                                     @TruncateMagnet(sel.ComputedMagnetUri)
                                 </span>
                                 <button class="qb-action-btn" @onclick="() => CopyToClipboard(sel.ComputedMagnetUri)">Copy</button>
+                                <button class="qb-action-btn" @onclick="() => CopyToClipboard(ShareLink(sel))" title="A link to this page that adds the torrent when opened">Copy Link</button>
                             </div>
 
                             <div class="qb-action-row">
@@ -701,8 +703,13 @@
         {
             _globalDownSpeed = Client.Torrents.Sum(t => t.DownloadSpeed);
             _globalUpSpeed = Client.Torrents.Sum(t => t.UploadSpeed);
-            await InvokeAsync(StateHasChanged);
+            await InvokeAsync(() => { StateHasChanged(); PublishState(); });
         }, null, 1000, 1000);
+
+        // ?magnet=... (a shared link, or a test harness): add it once storage is restored.
+        // Once per link per session: coming back to the page must not re-add a torrent the user has since removed.
+        if (!string.IsNullOrWhiteSpace(MagnetParam) && _linksAdded.Add(MagnetParam))
+            _ = AddFromLinkAsync(MagnetParam);
 
         // Restore settings from localStorage. SpawnJS interop is synchronous and ready here.
         {
@@ -815,6 +822,55 @@
         {
             AddLog($"Error adding magnet: {ex.Message}", "qb-log-err");
         }
+    }
+
+    [SupplyParameterFromQuery(Name = "magnet")] public string? MagnetParam { get; set; }
+    private static readonly HashSet<string> _linksAdded = new();
+
+    private async Task AddFromLinkAsync(string magnet)
+    {
+        try
+        {
+            // InitStorageAsync gates AddAsync, so a link to a torrent already cached here reuses it instead of downloading again.
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            var torrent = await Client.AddAsync(magnet, ct: cts.Token);
+            _selected = torrent;
+            if (torrent.Paused) torrent.Resume();
+            AddLog($"Added from link: {torrent.DisplayName}", "qb-log-tracker");
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex)
+        {
+            AddLog($"Could not add the linked torrent: {ex.Message}", "qb-log-err");
+        }
+    }
+
+    private string ShareLink(Torrent t) => $"{Nav.BaseUri}torrents?magnet={Uri.EscapeDataString(t.ComputedMagnetUri)}";
+
+    // window.webTorrentDemoState: what this page is doing, for anyone automating it (the BrowserStack P2P probe).
+    private void PublishState()
+    {
+        try
+        {
+            JS.Set("webTorrentDemoState", new
+            {
+                version = _version,
+                torrents = Client.Torrents.Select(t => new
+                {
+                    name = t.DisplayName,
+                    infoHash = t.WireInfoHashHex,
+                    hasMetadata = t.HasMetadata,
+                    progress = t.Progress,
+                    done = t.Done,
+                    peers = t.NumPeers,
+                    downloaded = t.Downloaded,
+                    length = t.Length,
+                    downloadSpeed = t.DownloadSpeed,
+                    uploaded = t.Uploaded,
+                }).ToList(),
+            });
+        }
+        catch { }
     }
 
     private void QuickAdd(string magnet)

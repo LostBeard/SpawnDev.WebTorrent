@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.2.19 - a new downloader is served at once; trackers without TURN no longer slow anything down
+
+Found by timing the BrowserStack off-network runs and the demo: 20 s from opening a `?magnet=` link to the first byte.
+
+- Fix: **a seeder unchoked a new interested peer only at the next rechoke**, every 10 s, so every new downloader waited up to
+  10 s for its first piece (measured: first unchoke at 10.01 s, the 64 KB download done 0.1 s after it). A peer that becomes
+  interested is now unchoked at once when an upload slot is free; the rechoke still rebalances on its schedule. Test
+  `Seeder_UnchokesANewInterestedPeer_WithoutWaitingForTheRechokeTimer` (real TCP peers, done in 0.37 s; 10 s red-checked).
+- Fix: **with `UseTrackerTurnCredentials`, a tracker without the turn_credentials extension held every new peer for 10 s**
+  (tracker.openwebtorrent.com ignores the request; the demo's magnets list it beside the hub). `GetIceServerConfigsAsync` now
+  stops waiting at the first credentials and skips the wait once any tracker has issued them.
+- Fix: **every announce to such a tracker repeated the 10 s wait**, a "stopped" announce included, so disposing a client took
+  ~10 s, and each re-announce sent a duplicate. Only an announce that asks for peers goes through the TURN step now, and a
+  tracker that never answered is not asked again on that connection. Test
+  `WebTorrentClient_UseTrackerTurnCredentials_SilentSecondTracker_DoesNotDelayPeers` (first peer 0.12 s, done 0.98 s, dispose
+  0.0 s; red-checked: 10.2 s, and dispose 8.6 / 10.0 s).
+- Fix: **`Torrent.Wires` was changed from several threads without a lock.** On desktop two wires closing at once threw out of
+  `List.Remove` on a thread-pool thread and ended the process (seen in this release's tests). Every change to it is now under
+  `lock (Wires)`, the library reads `GetWires()` (a snapshot, new), and `RarityMap` no longer enumerates the live list.
+- Demo: `?verbose=1` turns on the library's console logging.
+
 ## 4.2.18 - removing a downloading torrent leaves nothing behind
 
 - Fix: **`RemoveAsync` / `RemoveWithDataAsync` on a torrent that was still downloading left its data.** Remove deleted the files

@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.18</Version>
-		<PackageReleaseNotes>v4.2.18: removing a torrent while it downloads no longer leaves its data behind; dispose stops the ContentFiles unpack and closes the store. Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.19</Version>
+		<PackageReleaseNotes>v4.2.19: a new downloader is served at once (no 10 s rechoke wait); a tracker without TURN no longer delays peers, re-announces or dispose; Torrent.Wires thread-safe (GetWires). Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

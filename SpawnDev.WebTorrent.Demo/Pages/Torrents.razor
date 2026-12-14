@@ -706,6 +706,8 @@
             await InvokeAsync(() => { StateHasChanged(); PublishState(); });
         }, null, 1000, 1000);
 
+        if (VerboseParam is "1" or "true") WebTorrentClient.VerboseLogging = true;
+
         // ?magnet=... (a shared link, or a test harness): add it once storage is restored.
         // Once per link per session: coming back to the page must not re-add a torrent the user has since removed.
         if (!string.IsNullOrWhiteSpace(MagnetParam) && _linksAdded.Add(MagnetParam))
@@ -825,6 +827,8 @@
     }
 
     [SupplyParameterFromQuery(Name = "magnet")] public string? MagnetParam { get; set; }
+    // ?verbose=1 turns on the library's console logging (peer, ICE and tracker timelines) for diagnosing a session.
+    [SupplyParameterFromQuery(Name = "verbose")] public string? VerboseParam { get; set; }  // a string: a bool parameter throws on "1"
     private static readonly HashSet<string> _linksAdded = new();
 
     private async Task AddFromLinkAsync(string magnet)

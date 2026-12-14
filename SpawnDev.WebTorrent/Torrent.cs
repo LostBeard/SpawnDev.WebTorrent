@@ -301,7 +301,7 @@ public partial class Torrent : IAsyncDisposable
     private void ApplyPartialSeedState(bool partialSeed)
     {
         var options = CurrentAnnounceOptions();
-        foreach (var wire in Wires.ToArray())
+        foreach (var wire in GetWires())
             if (wire.Type != "webSeed") _ = wire.SetUploadOnlyAsync(partialSeed);
         if (_discovery != null && !Destroyed)
             _ = _discovery.AnnounceAsync(options);
@@ -323,7 +323,16 @@ public partial class Torrent : IAsyncDisposable
 
     // Pieces
     public Piece[] Pieces { get; set; } = Array.Empty<Piece>();
+    /// <summary>The wires (peer connections) of this torrent.</summary>
+    /// <remarks>
+    /// ⚠️ On desktop the network raises connects and closes on thread-pool threads, so this list changes under you. Read it
+    /// with <see cref="GetWires"/> (a snapshot), or under <c>lock (Wires)</c>. Unsynchronized, two wires closing at once threw
+    /// out of <c>List.Remove</c> on a thread-pool thread and ended the process (2026-12-14).
+    /// </remarks>
     public List<Wire> Wires { get; } = new();
+
+    /// <summary>A snapshot of <see cref="Wires"/>, safe to enumerate while peers connect and disconnect.</summary>
+    public Wire[] GetWires() { lock (Wires) return Wires.ToArray(); }
 
     /// <summary>Diagnostic: last-piece completion outcome (OK / verify-FAIL / THREW / flush=null). For streaming triage.</summary>
     public string? LastCompletionNote;
@@ -1023,14 +1032,14 @@ public partial class Torrent : IAsyncDisposable
         // IsPrivate isn't known until info dict is parsed)
         if (IsPrivate)
         {
-            foreach (var wire in Wires.ToArray())
+            foreach (var wire in GetWires())
             {
                 var pex = wire.GetExtension<UtPexExtension>();
                 if (pex != null) pex.IsPrivate = true;
             }
         }
 
-        foreach (var wire in Wires.ToArray())
+        foreach (var wire in GetWires())
             OnWireWithMetadata(wire);
 
         StartSpeedTimer();
@@ -1314,7 +1323,7 @@ public partial class Torrent : IAsyncDisposable
                     if (pex != null) pex.IsPrivate = true;
                 }
 
-                Wires.Add(peer.WireInstance);
+                lock (Wires) Wires.Add(peer.WireInstance);
 
                 // Bubble wire download/upload events → peer → torrent → client
                 peer.WireInstance.OnDownload += (bytes) =>
@@ -1376,7 +1385,7 @@ public partial class Torrent : IAsyncDisposable
                     //   _peers.Values.Any(p => p.WireInstance == w) — require a live
                     //     Peer backing this wire; otherwise it's an orphan from a
                     //     destroy-race and matching it is always wrong.
-                    var existingWire = Wires.ToArray().FirstOrDefault(w =>
+                    var existingWire = GetWires().FirstOrDefault(w =>
                         w != peer.WireInstance
                         && w.PeerId == peerId
                         && !w.Destroyed
@@ -1393,7 +1402,7 @@ public partial class Torrent : IAsyncDisposable
                             // scenario Geordi hit (rc.12 two-popup test: existing wire has
                             // PeerId set but its SimplePeer.ChannelName is empty, suggesting
                             // the wire is in Wires but its Peer isn't in _peers anymore).
-                            var wiresDump = string.Join(" | ", Wires.ToArray().Select(w =>
+                            var wiresDump = string.Join(" | ", GetWires().Select(w =>
                             {
                                 var wp = _peers.Values.FirstOrDefault(p => p.WireInstance == w);
                                 var wlab = (wp?.Conn as SimplePeer)?.ChannelName ?? "<noConn>";
@@ -1450,7 +1459,7 @@ public partial class Torrent : IAsyncDisposable
 
                 peer.WireInstance.OnClose += () =>
                 {
-                    Wires.Remove(peer.WireInstance);
+                    lock (Wires) Wires.Remove(peer.WireInstance);
                     _peers.TryRemove(peer.Id, out _);
                 };
             }
@@ -1484,7 +1493,7 @@ public partial class Torrent : IAsyncDisposable
     public void RemovePeer(Wire wire)
     {
         wire.Destroy();
-        Wires.Remove(wire);
+        lock (Wires) Wires.Remove(wire);
     }
 
     /// <summary>Re-verify all pieces against the chunk store and update the bitfield.</summary>
@@ -1584,7 +1593,7 @@ public partial class Torrent : IAsyncDisposable
         };
 
         _webConns.Add(webConn);
-        Wires.Add(wire);
+        lock (Wires) Wires.Add(wire);
 
         // Set web seed wire state directly - bypass wire protocol handshake
         wire.PeerHasAll = true;
@@ -1666,7 +1675,7 @@ public partial class Torrent : IAsyncDisposable
         };
 
         _webConns.Add(webConn);
-        Wires.Add(wire);
+        lock (Wires) Wires.Add(wire);
 
         wire.PeerHasAll = true;
         wire.PeerChoking = false;
@@ -1789,7 +1798,7 @@ public partial class Torrent : IAsyncDisposable
         // and is a web seed (which always has every piece) present to fall back on?
         int lpi = PieceCount - 1;
         var lp = (lpi >= 0 && lpi < Pieces.Length) ? Pieces[lpi] : null;
-        var wiresArr = Wires.ToArray();
+        var wiresArr = GetWires();
         int wiresWithLast = 0;
         foreach (var w in wiresArr) { try { if (w.PeerHasPiece(lpi)) wiresWithLast++; } catch { } }
         var trackerHosts = new List<string>();
@@ -2160,7 +2169,7 @@ public partial class Torrent : IAsyncDisposable
         Paused = true;
         UpdatePartialSeedState();
         // Choke all wires so peers stop sending blocks, cancel outstanding requests
-        foreach (var wire in Wires.ToArray())
+        foreach (var wire in GetWires())
         {
             wire.Choke();
             foreach (var req in wire.Requests.ToArray())
@@ -2241,8 +2250,8 @@ public partial class Torrent : IAsyncDisposable
         foreach (var wc in _webConns) await wc.DisposeAsync();
         _webConns.Clear();
 
-        foreach (var wire in Wires.ToArray()) wire.Destroy();
-        Wires.Clear();
+        foreach (var wire in GetWires()) wire.Destroy();
+        lock (Wires) Wires.Clear();
 
         // 🔴 STOP WRITING TO STORAGE, THEN CLOSE IT. Nothing here stopped the unpack or disposed the store, so a
         // torrent removed mid-unpack went on copying into its content root after RemoveAsync had deleted it, and

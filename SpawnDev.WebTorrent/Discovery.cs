@@ -269,7 +269,10 @@ public class Discovery : IAsyncDisposable
     /// </summary>
     private async Task AnnounceWebSocketAsync(WebSocketTracker t, AnnounceOptions opts)
     {
-        if (_requestTurnCredentials && t.TurnCredentials == null)
+        // Only an announce that brings in peers needs the credentials first: a "stopped" (or numwant 0) announce makes no
+        // connections, and it used to wait the full 10 s request timeout on a tracker without the extension, at every dispose.
+        bool wantsPeers = opts.Event != "stopped" && opts.Numwant > 0;
+        if (_requestTurnCredentials && wantsPeers && t.TurnCredentials == null && !t.TurnUnavailable)
         {
             await t.AnnounceAsync(InfoHash, new AnnounceOptions
             {

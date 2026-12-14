@@ -274,6 +274,7 @@ Represents a torrent in the client. Returned by `client.Add()` and `client.SeedA
 | `Ratio` | `double` | Seed ratio (uploaded / downloaded) |
 | `NumPeers` | `int` | Number of connected peers (wire connections) |
 | `PeerCount` | `int` | Same as NumPeers |
+| `Wires` | `List<Wire>` | The peer connections. Changed from network threads on desktop: enumerate `GetWires()` (a snapshot), or read it under `lock (Wires)` |
 | `WebSeedCount` | `int` | Number of active web seed connections |
 | `PieceCount` | `int` | Total number of pieces |
 | `CompletedPieces` | `int` | Number of verified pieces |

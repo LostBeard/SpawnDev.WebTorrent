@@ -381,7 +381,7 @@ public partial class Torrent
                     if (index == PieceCount - 1) LastCompletionNote = $"p{index} OK len={buf.Length}";
 
                     // Announce to all peers
-                    foreach (var w in Wires.ToArray())
+                    foreach (var w in GetWires())
                         _ = w.Have(index);
 
                     OnPieceVerified?.Invoke(index);
@@ -616,7 +616,7 @@ public partial class Torrent
             SetPieceVerified(p, true);
             _reservations.TryRemove(p, out _);
             ZeroCopyPiecesVerified++;
-            foreach (var w in Wires.ToArray()) _ = w.Have(p);
+            foreach (var w in GetWires()) _ = w.Have(p);
             OnPieceVerified?.Invoke(p);
         }
         else
@@ -816,7 +816,7 @@ public partial class Torrent
     /// <see cref="UpdateWires"/> so bursts coalesce into one pass.</summary>
     private void UpdateWiresNow()
     {
-        foreach (var wire in Wires.ToArray())
+        foreach (var wire in GetWires())
             UpdateWire(wire);
     }
 
@@ -981,7 +981,7 @@ public partial class Torrent
         // Null filter defends against a concurrent wire Destroy between the
         // ToArray snapshot and the OrderBy key-selector evaluation. The outer
         // DisposeAsync timer-drain handles the primary shutdown race.
-        var wireStack = Wires.ToArray()
+        var wireStack = GetWires()
             .Where(wire => wire != null)
             .Select(wire => (wire, random: _random.NextDouble()))
             .OrderBy(x =>
@@ -1031,6 +1031,14 @@ public partial class Torrent
     }
 
     /// <summary>Start the rechoke timer.</summary>
+    /// <summary>Unchokes an interested peer right away when fewer than <c>_rechokeNumSlots</c> interested peers are unchoked.</summary>
+    private void UnchokeIfSlotFree(Wire wire)
+    {
+        if (Destroyed || !wire.AmChoking || !wire.PeerInterested) return;
+        int unchokedInterested = GetWires().Count(w => w != wire && !w.AmChoking && w.PeerInterested);
+        if (unchokedInterested < _rechokeNumSlots) _ = wire.Unchoke();
+    }
+
     public void StartRechoke()
     {
         _rechokeTimer?.Dispose();
@@ -1083,6 +1091,13 @@ public partial class Torrent
 
         // When peer unchokes us, start requesting
         wire.OnUnchoke += () => UpdateWire(wire);
+
+        // 🔴 SERVE A NEW INTERESTED PEER AT ONCE when an upload slot is free. Unchoking only happened in Rechoke, on a 10 s
+        // timer, so every new downloader sat choked until the next tick: measured 2026-12-14, first unchoke at 10.01 s and
+        // a 64 KB download done 0.1 s after it (the browser demo's 20 s to first byte was this plus a 10 s TURN wait).
+        // Rechoke still rebalances the slots on its schedule.
+        wire.OnInterested += () => UnchokeIfSlotFree(wire);
+        if (wire.PeerInterested) UnchokeIfSlotFree(wire);
 
         // BEP 52 v2 peer-wire extensions (msg ids 21/22/23). We forward the peer's hashes
         // and hash_reject messages into the per-torrent coordinator so the outstanding
@@ -1255,7 +1270,7 @@ public partial class Torrent
     private Wire? PickV2HashRequestWire()
     {
         // Web seeds are plain HTTP range servers - they can't speak the BEP 52 peer wire.
-        foreach (var w in Wires.ToArray())
+        foreach (var w in GetWires())
         {
             if (w.Destroyed) continue;
             if (w.Type == "webSeed") continue;

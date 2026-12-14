@@ -1,3 +1,8 @@
+using System.Diagnostics;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using SpawnDev.RTC.Server;
 using SpawnDev.WebTorrent;
 using TrackerTurnCredentials = SpawnDev.RTC.Signaling.TrackerTurnCredentials;
@@ -270,6 +275,137 @@ public class DesktopTurnCredentialsTest
         finally
         {
             turn.Stop();
+        }
+    }
+
+    /// <summary>
+    /// A torrent that ALSO lists a tracker without the turn_credentials extension (one that accepts the WebSocket and never
+    /// answers, as tracker.openwebtorrent.com does) must not hold the peers back: the first peer goes out as soon as the
+    /// issuing tracker's credentials arrive, with them, instead of after the 10 s wait for the silent tracker.
+    /// Found 2026-12-14 in the demo: 10.5 s from discovery to the first peer.
+    /// </summary>
+    [Test, CancelAfter(90000)]
+    public async Task WebTorrentClient_UseTrackerTurnCredentials_SilentSecondTracker_DoesNotDelayPeers()
+    {
+        var turnPort = FreeUdpPort();
+        var turnUrl = $"turn:127.0.0.1:{turnPort}?transport=udp";
+        await using var fixture = await LocalTrackerFixture.StartAsync(new TrackerServerOptions
+        {
+            TurnCredentials = EphemeralTurnCredentials.Issuer(Secret, new[] { turnUrl }, TimeSpan.FromMinutes(10)),
+            AnnounceIntervalSeconds = 600,
+        });
+        using var turn = new SIPSorcery.Net.TurnServer(new SIPSorcery.Net.TurnServerConfig
+        {
+            ListenAddress = System.Net.IPAddress.Loopback, Port = turnPort, EnableUdp = true, EnableTcp = false,
+            RelayAddress = System.Net.IPAddress.Loopback, Realm = Realm,
+            ResolveHmacKey = EphemeralTurnCredentials.TrackerGatedResolver(Secret, Realm, fixture.Tracker),
+        });
+        turn.Start();
+        await using var silent = await SilentWebSocketTracker.StartAsync();
+
+        WebTorrentClientOptions RelayOnly() => new()
+        {
+            UseTrackerTurnCredentials = true, IceTransportPolicy = "relay", IceServers = Array.Empty<string>(),
+            DefaultTrackers = Array.Empty<string>(), EnableDht = false, EnableLsd = false,
+        };
+        var payload = new byte[65536];
+        for (int i = 0; i < payload.Length; i++) payload[i] = (byte)((i * 7 + 3) & 0xFF);
+
+        await using var seeder = new WebTorrentClient(RelayOnly());
+        await using var downloader = new WebTorrentClient(RelayOnly());
+        // OnPeerCreated fires BEFORE the peer initializes; the TURN wait happens inside its initialization (the ICE server
+        // provider), so the moment that matters is when the first peer connection exists.
+        var dlPeers = new System.Collections.Concurrent.ConcurrentBag<RtcPeer>();
+        downloader.OnPeerCreated += p => { if (p is RtcPeer r) dlPeers.Add(r); };
+        DateTime? firstDownloaderPeer = null;
+        try
+        {
+            var seed = await seeder.SeedAsync("turn-silent-second.bin", payload,
+                new TorrentCreatorOptions { PieceLength = 16384, Trackers = new[] { fixture.WsAnnounceUrl, silent.WsAnnounceUrl } });
+            var added = DateTime.UtcNow;
+            var dl = downloader.Add(seed.ComputedMagnetUri, new AddTorrentOptions { DisableWebSeeds = true });
+            var deadline = DateTime.UtcNow.AddSeconds(60);
+            double? wireAt = null, metaAt = null, unchokedAt = null;
+            while (!dl.Done && DateTime.UtcNow < deadline)
+            {
+                if (firstDownloaderPeer == null && dlPeers.Any(r => r.PeerConnection != null)) firstDownloaderPeer = DateTime.UtcNow;
+                if (wireAt == null && dl.NumPeers > 0) wireAt = (DateTime.UtcNow - added).TotalSeconds;
+                if (metaAt == null && dl.HasMetadata) metaAt = (DateTime.UtcNow - added).TotalSeconds;
+                if (unchokedAt == null && dl.GetWires().Any(w => !w.PeerChoking)) unchokedAt = (DateTime.UtcNow - added).TotalSeconds;
+                await Task.Delay(20);
+            }
+            Console.WriteLine($"timeline: first wire {wireAt:0.00} s, metadata {metaAt:0.00} s, first unchoked by the seeder {unchokedAt:0.00} s, done {(dl.Done ? (DateTime.UtcNow - added).TotalSeconds.ToString("0.00") : "no")} s; downloader peers created {dlPeers.Count}");
+
+            Assert.That(silent.Connections, Is.GreaterThan(0), "fixture: the silent tracker was never connected to, so this tests nothing");
+            Assert.That(firstDownloaderPeer, Is.Not.Null, "no downloader peer connection was ever created");
+            var wait = (firstDownloaderPeer!.Value - added).TotalSeconds;
+            Console.WriteLine($"first downloader peer connection {wait:0.00} s after Add; done={dl.Done} at {(DateTime.UtcNow - added).TotalSeconds:0.0} s");
+            Assert.That(wait, Is.LessThan(5), $"the first peer waited {wait:0.0} s: the silent tracker held it back");
+            Assert.That(dl.Done, Is.True, $"relay-only download did not complete: progress={dl.Progress:P1}");
+
+            // Teardown timing: a client must not hang on a tracker that never completes the WebSocket close.
+            var t0 = Stopwatch.StartNew();
+            await downloader.DisposeAsync();
+            var dlDispose = t0.Elapsed.TotalSeconds; t0.Restart();
+            await seeder.DisposeAsync();
+            var seedDispose = t0.Elapsed.TotalSeconds;
+            Console.WriteLine($"dispose: downloader {dlDispose:0.0} s, seeder {seedDispose:0.0} s");
+            // Each used to take ~10 s: the "stopped" announce asked the silent tracker for TURN credentials first.
+            Assert.That(Math.Max(dlDispose, seedDispose), Is.LessThan(4), $"dispose took {dlDispose:0.0} s / {seedDispose:0.0} s: a tracker without the TURN extension held the stop announce");
+        }
+        finally { turn.Stop(); }
+    }
+
+    /// <summary>A WebSocket "tracker" that accepts connections and never sends anything, like a tracker that ignores an action.</summary>
+    private sealed class SilentWebSocketTracker : IAsyncDisposable
+    {
+        private readonly WebApplication _app;
+        private int _connections;
+        public int Connections => _connections;
+        public string WsAnnounceUrl { get; }
+        private SilentWebSocketTracker(WebApplication app, string url) { _app = app; WsAnnounceUrl = url; }
+
+        public static async Task<SilentWebSocketTracker> StartAsync()
+        {
+            var port = FreeTcpPort();
+            var builder = WebApplication.CreateBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(o => o.Listen(System.Net.IPAddress.Loopback, port));
+            var app = builder.Build();
+            app.UseWebSockets();
+            SilentWebSocketTracker? self = null;
+            app.Map("/announce", async ctx =>
+            {
+                if (!ctx.WebSockets.IsWebSocketRequest) { ctx.Response.StatusCode = 400; return; }
+                using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
+                if (self != null) Interlocked.Increment(ref self._connections);
+                var buffer = new byte[16384];
+                try
+                {
+                    while (ws.State == System.Net.WebSockets.WebSocketState.Open)
+                    {
+                        var r = await ws.ReceiveAsync(buffer, ctx.RequestAborted);
+                        if (r.MessageType == System.Net.WebSockets.WebSocketMessageType.Close) break;
+                    }
+                }
+                catch { }
+            });
+            await app.StartAsync();
+            self = new SilentWebSocketTracker(app, $"ws://127.0.0.1:{port}/announce");
+            return self;
+        }
+
+        private static int FreeTcpPort()
+        {
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            try { return ((System.Net.IPEndPoint)l.LocalEndpoint).Port; } finally { l.Stop(); }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try { await _app.StopAsync(new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token); } catch { }
+            await _app.DisposeAsync();
         }
     }
 

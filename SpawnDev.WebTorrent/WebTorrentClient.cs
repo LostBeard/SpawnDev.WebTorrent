@@ -106,17 +106,29 @@ public class WebTorrentClient : IAsyncDisposable
     }
 
     /// <summary>
-    /// <see cref="GetIceServerConfigs"/> after any TURN credentials request still in flight has finished (at most 10 s),
-    /// so a peer created while the credentials are on their way still gets them.
+    /// <see cref="GetIceServerConfigs"/>, waiting first - only while NO tracker has issued TURN credentials yet - for a request
+    /// still in flight (at most 10 s), so a peer created while the credentials are on their way still gets them.
     /// </summary>
+    /// <remarks>
+    /// 🔴 ONE RELAY IS ENOUGH. This used to wait for EVERY tracker's request to finish. A torrent that lists a tracker without
+    /// the turn_credentials extension (tracker.openwebtorrent.com ignores it and never answers) then held every new peer for the
+    /// full 10 s, even with the hub's credentials already in hand: measured 2026-12-14, 10.5 s from discovery to the first
+    /// peer in the demo. Now the wait ends at the first credentials, and is skipped once any tracker has issued them.
+    /// </remarks>
     public async Task<SpawnDev.RTC.RTCIceServerConfig[]> GetIceServerConfigsAsync()
     {
-        var pending = _turnTrackers.Keys.Where(t => t.TurnCredentials == null).Select(t => t.TurnCredentialsRequest)
-            .Where(r => r is { IsCompleted: false }).Cast<Task>().ToArray();
-        if (pending.Length > 0)
+        bool HaveAny() => _turnTrackers.Keys.Any(t => t.TurnCredentials != null);
+        if (!HaveAny())
         {
-            try { await Task.WhenAny(Task.WhenAll(pending), Task.Delay(10_000)).ConfigureAwait(false); }
-            catch { /* a refusal is reported by the tracker; build what we have */ }
+            var remaining = _turnTrackers.Keys.Select(t => t.TurnCredentialsRequest)
+                .Where(r => r is { IsCompleted: false }).Cast<Task>().ToList();
+            var deadline = Task.Delay(10_000);
+            while (remaining.Count > 0 && !HaveAny())
+            {
+                var finished = await Task.WhenAny(remaining.Append(deadline)).ConfigureAwait(false);
+                if (finished == deadline) break;
+                remaining.Remove(finished);   // answered or refused (a refusal is reported by the tracker): look again
+            }
         }
         return GetIceServerConfigs();
     }

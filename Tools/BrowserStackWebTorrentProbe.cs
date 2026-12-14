@@ -24,6 +24,15 @@ if (remotes > 0)
     key = Env("BROWSERSTACK_ACCESS_KEY") ?? throw new Exception("BROWSERSTACK_ACCESS_KEY is not set");
 }
 const string Hub = "wss://hub.spawndev.com:44365/announce";
+var clock = Stopwatch.StartNew();
+var timeline = new System.Collections.Concurrent.ConcurrentQueue<string>();
+if (remotes == 0)
+{
+    // Local timeline mode: the seeder's and the browser's logs on one clock.
+    WebTorrentClient.VerboseLogging = true;
+    var original = Console.Out;
+    Console.SetOut(new TimelineWriter(original, clock, timeline));
+}
 
 await using var seeder = new WebTorrentClient(new WebTorrentClientOptions
 {
@@ -41,12 +50,14 @@ var pages = new List<(string Name, IPage Page)>();
 var sw = Stopwatch.StartNew();
 try
 {
-    var url = $"{baseUrl}torrents?magnet={Uri.EscapeDataString(magnet)}";
+    var url = $"{baseUrl}torrents?magnet={Uri.EscapeDataString(magnet)}" + (remotes == 0 ? "&verbose=1" : "");
     if (remotes == 0)
     {
         var b = await pw.Chromium.LaunchAsync(new BrowserTypeLaunchOptions { Channel = "chrome", Headless = true });
         browsers.Add(b);
         var p = await b.NewPageAsync();
+        p.Console += (_, m) => timeline.Enqueue($"{clock.Elapsed.TotalSeconds,7:0.000} [browser] {m.Text}");
+        timeline.Enqueue($"{clock.Elapsed.TotalSeconds,7:0.000} [probe] page open");
         await p.GotoAsync(url);
         pages.Add(("local Chrome", p));
     }
@@ -110,4 +121,17 @@ catch (Exception ex)
 finally
 {
     foreach (var b in browsers) { try { await b.CloseAsync(); } catch { } }
+    if (remotes == 0)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "..", "timeline.log");
+        File.WriteAllLines("timeline.log", timeline.OrderBy(l => l));
+        Console.Error.WriteLine($"timeline: {Path.GetFullPath("timeline.log")} ({timeline.Count} lines)");
+    }
+}
+
+sealed class TimelineWriter(TextWriter inner, Stopwatch clock, System.Collections.Concurrent.ConcurrentQueue<string> sink) : TextWriter
+{
+    public override System.Text.Encoding Encoding => inner.Encoding;
+    public override void WriteLine(string? value) { sink.Enqueue($"{clock.Elapsed.TotalSeconds,7:0.000} [seeder] {value}"); inner.WriteLine(value); }
+    public override void Write(char value) => inner.Write(value);
 }

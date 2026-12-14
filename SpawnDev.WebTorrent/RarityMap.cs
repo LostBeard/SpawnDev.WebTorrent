@@ -18,7 +18,7 @@ public class RarityMap
         _pieces = new int[_numPieces];
 
         // Subscribe to existing wires
-        foreach (var wire in torrent.Wires)
+        foreach (var wire in torrent.GetWires())
             InitWire(wire);
 
         // Subscribe to new wires
@@ -67,7 +67,7 @@ public class RarityMap
         Array.Fill(_pieces, 0);
         if (_torrent == null) return;
 
-        foreach (var wire in _torrent.Wires)
+        foreach (var wire in _torrent.GetWires())
         {
             for (int i = 0; i < _numPieces && i < _pieces.Length; i++)
             {
@@ -82,7 +82,7 @@ public class RarityMap
         if (_torrent != null)
         {
             _torrent.OnWire -= OnNewWire;
-            foreach (var wire in _torrent.Wires)
+            foreach (var wire in _torrent.GetWires())
                 CleanupWireEvents(wire);
             _torrent = null;
         }

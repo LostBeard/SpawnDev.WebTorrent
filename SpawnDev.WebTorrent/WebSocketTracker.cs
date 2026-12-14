@@ -134,9 +134,16 @@ public class WebSocketTracker : IAsyncDisposable
         catch (Exception ex)
         {
             lock (_turnLock) if (ReferenceEquals(_turnInFlight, request)) _turnInFlight = null;
+            // A tracker that does not answer at all does not speak the turn_credentials extension (tracker.openwebtorrent.com
+            // ignores it). Asking again on every announce cost a 10 s wait each time, a stop included. A refusal is an answer
+            // ("not announced yet" is temporary), so only a timeout marks the tracker.
+            if (ex is TimeoutException) TurnUnavailable = true;
             OnWarning?.Invoke($"No TURN credentials from {AnnounceUrl}: {ex.Message}");
         }
     }
+
+    /// <summary>True once this tracker connection did not answer a TURN credentials request at all: it is not asked again.</summary>
+    internal bool TurnUnavailable { get; private set; }
 
     /// <summary>The credentials request in flight, if any (completed once credentials were issued or refused).</summary>
     internal Task? TurnCredentialsRequest { get { lock (_turnLock) return _turnInFlight; } }

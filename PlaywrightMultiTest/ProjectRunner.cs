@@ -140,7 +140,7 @@ namespace PlaywrightMultiTest
             // Matching is SUBSTRING (also matching ILGPU.ML), so a filter can select a whole family by
             // prefix rather than naming one method exactly.
             filter ??= Environment.GetEnvironmentVariable("PMT_FILTER");
-            if (!string.IsNullOrEmpty(filter)) LogStatus($"Test filter active: '{filter}' (substring match)");
+            if (!string.IsNullOrEmpty(filter)) LogStatus($"Test filter active: '{filter}' (substring match; '|' separates alternatives)");
 
             // 🔴 THE DESKTOP LANE'S PER-TEST TIMEOUT MUST EXCEED THE LONGEST TEST'S OWN BUDGET, or the
             // harness kills the child BEFORE the test can report what it found.
@@ -535,12 +535,18 @@ namespace PlaywrightMultiTest
     
     // Substring match on the full name, the type, or the method. Kept in one place so the two enumeration
     // paths (browser rows and console rows) can never drift apart on what a filter means.
+    // "A|B" matches either substring (test names never contain '|'), so one run can scope several families.
     private static bool MatchesFilter(ProjectTest test, string? filter)
     {
         if (string.IsNullOrEmpty(filter)) return true;
-        return (test.Name?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)
-            || (test.TestTypeName?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)
-            || (test.TestMethodName?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false);
+        foreach (var part in filter.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if ((test.Name?.Contains(part, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (test.TestTypeName?.Contains(part, StringComparison.OrdinalIgnoreCase) ?? false)
+                || (test.TestMethodName?.Contains(part, StringComparison.OrdinalIgnoreCase) ?? false))
+                return true;
+        }
+        return false;
     }
 }
 }

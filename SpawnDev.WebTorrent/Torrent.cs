@@ -946,9 +946,9 @@ public partial class Torrent : IAsyncDisposable
                 // ranged write at all, so the download works in every scope, and the unpack still ends with
                 // the torrent's real files on disk. See ChunkThenContentStore for the measured cost.
                 _store = contentLayout
-                    ? new Storage.ChunkThenContentStore(_client.AsyncFileSystem, $"webtorrent/{storeHash}",
-                        $"webtorrent-files/{storeHash}", PieceLength, Files!, Length, PieceCount)
-                    : new Storage.AsyncFSChunkStore(_client.AsyncFileSystem, $"webtorrent/{storeHash}", PieceLength);
+                    ? new Storage.ChunkThenContentStore(_client.AsyncFileSystem, _client.PieceDir(storeHash),
+                        _client.ContentDir(storeHash), PieceLength, Files!, Length, PieceCount)
+                    : new Storage.AsyncFSChunkStore(_client.AsyncFileSystem, _client.PieceDir(storeHash), PieceLength);
             }
             else if (_client?.AsyncFileSystem != null)
             {
@@ -1079,7 +1079,7 @@ public partial class Torrent : IAsyncDisposable
         try
         {
             var fs = _client.AsyncFileSystem;
-            var dir = "webtorrent/_state";
+            var dir = _client.StateDir;
             if (!await fs.DirectoryExists(dir))
                 await fs.CreateDirectory(dir);
             var path = $"{dir}/{key}.torrent";
@@ -1126,7 +1126,7 @@ public partial class Torrent : IAsyncDisposable
         try
         {
             var fs = _client.AsyncFileSystem;
-            var dir = "webtorrent/_state";
+            var dir = _client.StateDir;
             if (!await fs.DirectoryExists(dir))
                 await fs.CreateDirectory(dir);
             // ⚠️ A state.json WITHOUT its .torrent is a cache entry restore cannot use.

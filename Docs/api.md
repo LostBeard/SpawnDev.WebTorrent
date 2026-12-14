@@ -169,6 +169,13 @@ Call once at startup when using persistent storage. Restores the persisted torre
 re-download a cached torrent. Restored torrents come back paused; with `ResumeRestoredTorrents = true` (option or property),
 every torrent the user had not paused is resumed after the migration, which is what a torrent client app wants.
 
+#### `StorageRoot` (property and option)
+
+The folder in the `AsyncFileSystem` where the client keeps everything it persists: `{root}/_state`, `{root}/{key}` (pieces) and
+`{root}-files/{key}` (content files). Default `"webtorrent"`. **Every page of one web origin shares one OPFS**: two apps on one
+origin (for example two GitHub Pages projects of one user) must use different roots, or they restore, migrate, resume and
+remove each other's torrents.
+
 #### `RestoreFromStorageAsync()`
 
 Restore previously persisted torrents from OPFS/filesystem storage, all paused. Prefer `InitStorageAsync()`.

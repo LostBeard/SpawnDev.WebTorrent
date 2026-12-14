@@ -1,5 +1,18 @@
 # Changelog
 
+## 4.2.17 - StorageRoot: apps on one web origin keep separate stores; remove deletes ContentFiles data
+
+- **Added: `WebTorrentClientOptions.StorageRoot` / `WebTorrentClient.StorageRoot`** (default `"webtorrent"`, unchanged). Every
+  persisted path (`{root}/_state`, `{root}/{key}`, `{root}-files/{key}`) now comes from it. Every page of one web origin shares
+  one OPFS, so two apps with the same root restore, migrate, resume and remove each other's torrents. Found on lostbeard.github.io,
+  where the WebTorrent and ILGPU.ML demos are one origin: the WebTorrent demo on ContentFiles + `ResumeRestoredTorrents` (4.2.16)
+  would have migrated the ML demo's cached models out of the piece layout it reads and seeded them from its own tab. The 4.2.16
+  demo deploy was pulled back to the shared-root-safe settings within the hour; no model cache was touched on the machine that
+  found it. Tests `StorageRoot_IsolatesAppsOnOneOrigin`, `StorageRoot_RejectsPathsThatEscapeOrAreEmpty`.
+- Fix: **removing a ContentFiles torrent leaked its files.** `RemoveAsync` / `RemoveWithDataAsync` deleted `{root}/{key}` and the
+  state, never `{root}-files/{key}`, where the unpacked real files live. Test `RemoveWithData_ContentFiles_DeletesTheRealFilesToo`.
+- Demo: its own root (`webtorrent-demo`), back on ContentFiles and `ResumeRestoredTorrents`.
+
 ## 4.2.16 - seed a browser File or Blob without copying it into .NET; ResumeRestoredTorrents; demo refresh
 
 - **Added: seeding straight from a JS `Blob` / `File`.** `WebTorrentClient.SeedAsync(name, blob)` and

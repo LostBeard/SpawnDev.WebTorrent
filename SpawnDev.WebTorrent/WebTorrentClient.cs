@@ -193,6 +193,35 @@ public class WebTorrentClient : IAsyncDisposable
     /// <summary>How persistent stores lay a torrent's data out. See <see cref="TorrentStorageLayout"/>.</summary>
     public TorrentStorageLayout StorageLayout { get; set; } = TorrentStorageLayout.PieceFiles;
 
+    /// <summary>The default <see cref="StorageRoot"/>.</summary>
+    public const string DefaultStorageRoot = "webtorrent";
+
+    /// <summary>
+    /// The folder in <see cref="AsyncFileSystem"/> under which this client keeps everything it persists:
+    /// <c>{root}/_state</c> (each torrent's .torrent and state), <c>{root}/{key}</c> (pieces) and <c>{root}-files/{key}</c>
+    /// (content files, <see cref="TorrentStorageLayout.ContentFiles"/>). Default <see cref="DefaultStorageRoot"/>.
+    /// </summary>
+    /// <remarks>
+    /// 🔴 EVERY PAGE OF ONE WEB ORIGIN SHARES ONE OPFS. Two apps on one origin (say two GitHub Pages projects under one
+    /// user) with the same root restore, migrate, resume and remove EACH OTHER'S torrents: one app switching to
+    /// ContentFiles moves the other's pieces out from under it. Give each app its own root. Changing it later orphans
+    /// what was stored under the old one.
+    /// </remarks>
+    public string StorageRoot
+    {
+        get => _storageRoot;
+        set
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.StartsWith('/') || value.EndsWith('/') || value.Split('/').Any(s => s is "" or "." or ".."))
+                throw new ArgumentException($"StorageRoot must be a relative folder path like \"webtorrent\" or \"apps/mine\", not \"{value}\".", nameof(value));
+            _storageRoot = value;
+        }
+    }
+    private string _storageRoot = DefaultStorageRoot;
+    internal string StateDir => $"{StorageRoot}/_state";
+    internal string PieceDir(string key) => $"{StorageRoot}/{key}";
+    internal string ContentDir(string key) => $"{StorageRoot}-files/{key}";
+
     /// <summary>
     /// When true, <see cref="InitStorageAsync"/> resumes every restored torrent the user had not paused, so a torrent
     /// client app picks up downloading and seeding where it left off. Default false: a reload restores everything
@@ -320,6 +349,7 @@ public class WebTorrentClient : IAsyncDisposable
         AsyncFileSystem = opts.AsyncFileSystem;
         StorageFolder = opts.StorageFolder;
         StorageLayout = opts.StorageLayout;
+        StorageRoot = opts.StorageRoot;
         ResumeRestoredTorrents = opts.ResumeRestoredTorrents;
         Crypto = opts.Crypto;
 
@@ -738,7 +768,7 @@ public class WebTorrentClient : IAsyncDisposable
     public async Task RestoreFromStorageAsync()
     {
         if (AsyncFileSystem == null) return;
-        var stateDir = "webtorrent/_state";
+        var stateDir = StateDir;
         try
         {
             if (!await AsyncFileSystem.DirectoryExists(stateDir)) return;
@@ -799,7 +829,7 @@ public class WebTorrentClient : IAsyncDisposable
                     catch { }
 
                     var torrent = new Torrent();
-                    torrent.SetPersistKey(fileKey); // store dir = webtorrent/{fileKey} (matches where the pieces were persisted)
+                    torrent.SetPersistKey(fileKey); // store dir = {StorageRoot}/{fileKey} (matches where the pieces were persisted)
                     // Restore PAUSED: a reload must NOT auto-download or auto-seed every cached model. A demo that
                     // actually needs a model resumes its torrent via the Add(url)/Add(magnet) dedup path. Paused
                     // also means SetMetadata does not start a download, so the piece-presence check below can't race
@@ -1166,17 +1196,18 @@ public class WebTorrentClient : IAsyncDisposable
         {
             try
             {
-                var stateFile = $"webtorrent/_state/{key}.state.json";
+                var stateFile = $"{StateDir}/{key}.state.json";
                 if (await AsyncFileSystem.FileExists(stateFile))
                     await AsyncFileSystem.Remove(stateFile);
-                var metaFile = $"webtorrent/_state/{key}.torrent";
+                var metaFile = $"{StateDir}/{key}.torrent";
                 if (await AsyncFileSystem.FileExists(metaFile))
                     await AsyncFileSystem.Remove(metaFile);
-                // Delete the cached pieces too — otherwise remove leaks the bytes AND a future add restores it
-                // complete (the .NET-string overload already did this; the Torrent overload did not).
-                var dataDir = $"webtorrent/{key}";
-                if (await AsyncFileSystem.DirectoryExists(dataDir))
-                    await AsyncFileSystem.Remove(dataDir, recursive: true);
+                // Delete the cached data too - otherwise remove leaks the bytes AND a future add restores it
+                // complete (the .NET-string overload already did this; the Torrent overload did not). Both roots:
+                // a ContentFiles torrent's real files live in {root}-files/{key}, which remove used to leave behind.
+                foreach (var dataDir in new[] { PieceDir(key), ContentDir(key) })
+                    if (await AsyncFileSystem.DirectoryExists(dataDir))
+                        await AsyncFileSystem.Remove(dataDir, recursive: true);
             }
             catch { }
         }
@@ -1195,7 +1226,7 @@ public class WebTorrentClient : IAsyncDisposable
     /// <summary>Remove a torrent and delete all associated data from storage.</summary>
     public async Task RemoveWithDataAsync(Torrent torrent)
     {
-        // WireInfoHashHex so pure-v2 data dir (webtorrent/<v2-prefix>) is actually removed
+        // WireInfoHashHex so pure-v2 data dir ({StorageRoot}/<v2-prefix>) is actually removed
         var infoHash = torrent.WireInfoHashHex;
         await RemoveAsync(torrent);
         if (!string.IsNullOrEmpty(StorageFolder) && !string.IsNullOrEmpty(infoHash) && Directory.Exists(Path.Combine(StorageFolder, infoHash)))
@@ -1204,12 +1235,12 @@ public class WebTorrentClient : IAsyncDisposable
         }
         if (AsyncFileSystem != null && !string.IsNullOrEmpty(infoHash))
         {
-            // Delete piece data
-            var dataDir = $"webtorrent/{infoHash}";
-            if (await AsyncFileSystem.DirectoryExists(dataDir))
-                await AsyncFileSystem.Remove(dataDir, recursive: true);
+            // Delete piece data and content files
+            foreach (var dataDir in new[] { PieceDir(infoHash), ContentDir(infoHash) })
+                if (await AsyncFileSystem.DirectoryExists(dataDir))
+                    await AsyncFileSystem.Remove(dataDir, recursive: true);
             // Delete persisted .torrent metadata
-            var metaFile = $"webtorrent/_state/{infoHash}.torrent";
+            var metaFile = $"{StateDir}/{infoHash}.torrent";
             if (await AsyncFileSystem.FileExists(metaFile))
                 await AsyncFileSystem.Remove(metaFile);
         }
@@ -1329,6 +1360,10 @@ public class WebTorrentClientOptions
     /// <see cref="WebTorrentClient.InitStorageAsync"/> (<see cref="WebTorrentClient.MigrateStorageLayoutAsync"/>).
     /// </remarks>
     public TorrentStorageLayout StorageLayout { get; set; } = TorrentStorageLayout.PieceFiles;
+
+    /// <summary>See <see cref="WebTorrentClient.StorageRoot"/>. Default <see cref="WebTorrentClient.DefaultStorageRoot"/>;
+    /// give each app on a shared web origin its own.</summary>
+    public string StorageRoot { get; set; } = WebTorrentClient.DefaultStorageRoot;
 
     /// <summary>See <see cref="WebTorrentClient.ResumeRestoredTorrents"/>. Default false.</summary>
     public bool ResumeRestoredTorrents { get; set; }

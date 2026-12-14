@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.16</Version>
-		<PackageReleaseNotes>v4.2.16: seed a browser File or Blob without copying it into .NET (SeedAsync(name, blob), TorrentCreator.CreateFromBlobAsync); ResumeRestoredTorrents. Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.17</Version>
+		<PackageReleaseNotes>v4.2.17: WebTorrentClientOptions.StorageRoot (apps sharing one web origin keep separate stores); removing a ContentFiles torrent deletes its files. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

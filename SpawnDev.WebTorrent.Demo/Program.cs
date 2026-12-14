@@ -32,12 +32,10 @@ builder.Services.AddSingleton<WebTorrentClient>(sp =>
     {
         AsyncFileSystem = asyncFs,
         StreamHandler = streamHandler,
-        // Torrents are stored as their own files and folders in OPFS, not one file per piece: one file open per
-        // content file instead of per piece (cached model load measured 20.6 s -> 8.8 s). Caches a visitor already
-        // has in the old piece layout are moved over by InitStorageAsync, not downloaded again.
-        StorageLayout = TorrentStorageLayout.ContentFiles,
-        // A torrent client: after a reload, keep downloading and seeding whatever the user had not paused.
-        ResumeRestoredTorrents = true,
+        // 🔴 NO ContentFiles / ResumeRestoredTorrents WHILE THIS SHARES "webtorrent/" WITH THE OTHER DEMOS. Every
+        // lostbeard.github.io page is one origin with one OPFS: the ILGPU.ML demo keeps its model torrents under
+        // webtorrent/ in the piece layout. Migrating them would delete the pieces that demo reads (it re-downloads
+        // GBs), and resuming them would seed its models from this tab. Both come back with a storage root of our own.
     });
     // InitStorageAsync, not RestoreFromStorageAsync: it restores, migrates the layout, and makes every later
     // AddAsync wait for that, so an add that beats the restore cannot re-download a cached torrent.

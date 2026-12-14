@@ -1191,7 +1191,11 @@ public class WebTorrentClient : IAsyncDisposable
         // RestoreFromStorageAsync re-added it on the next load — the "Stop doesn't work / it comes back" bug.
         var key = torrent.PersistKey;
 
-        // Delete persisted files FIRST (before dispose which might throw on WebSocket teardown)
+        // 🔴 DISPOSE FIRST, THEN DELETE. Deleting first (so a throwing dispose could not skip it) let work still
+        // running on the torrent - the ContentFiles unpack - write the files straight back. Dispose stops that
+        // work and closes the store; it cannot skip the delete because it is caught here.
+        try { if (!torrent.Destroyed) await torrent.DisposeAsync(); } catch { }
+
         if (AsyncFileSystem != null && !string.IsNullOrEmpty(key))
         {
             try
@@ -1212,7 +1216,6 @@ public class WebTorrentClient : IAsyncDisposable
             catch { }
         }
 
-        try { if (!torrent.Destroyed) await torrent.DisposeAsync(); } catch { }
         OnRemove?.Invoke(torrent);
     }
 

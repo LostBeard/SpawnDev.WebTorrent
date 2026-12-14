@@ -1,5 +1,15 @@
 # Changelog
 
+## 4.2.18 - removing a downloading torrent leaves nothing behind
+
+- Fix: **`RemoveAsync` / `RemoveWithDataAsync` on a torrent that was still downloading left its data.** Remove deleted the files
+  and only then disposed the torrent, so the download went on writing pieces in between; on the live demo Big Buck Bunny,
+  removed with "Delete Data" mid-download, finished downloading anyway and unpacked into a fresh content root (all 276 MB stayed).
+  Remove now disposes first, then deletes. Test `RemoveWithData_DuringDownload_NothingComesBack` (a real WebRTC pair in the page,
+  32 MB in 16 KiB pieces, removed at 16 of 2048 pieces); red-checked against the old order.
+- `Torrent.DisposeAsync` now cancels and awaits (bounded, 30 s) the ContentFiles unpack and disposes the torrent's store. It did
+  neither, so the store's files were only released when collected.
+
 ## 4.2.17 - StorageRoot: apps on one web origin keep separate stores; remove deletes ContentFiles data
 
 - **Added: `WebTorrentClientOptions.StorageRoot` / `WebTorrentClient.StorageRoot`** (default `"webtorrent"`, unchanged). Every

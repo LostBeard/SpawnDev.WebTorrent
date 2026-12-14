@@ -2243,6 +2243,18 @@ public partial class Torrent : IAsyncDisposable
 
         foreach (var wire in Wires.ToArray()) wire.Destroy();
         Wires.Clear();
+
+        // 🔴 STOP WRITING TO STORAGE, THEN CLOSE IT. Nothing here stopped the unpack or disposed the store, so a
+        // torrent removed mid-unpack went on copying into its content root after RemoveAsync had deleted it, and
+        // re-created every file. Bounded like the persistence flush above.
+        _lifetimeCts.Cancel();
+        try { await UnpackTask.WaitAsync(TimeSpan.FromSeconds(30)); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { Console.WriteLine($"[Torrent] dispose: unpack did not stop: {ex.Message}"); }
+        catch (OperationCanceledException) { }
+        if (_store != null)
+        {
+            try { await _store.DisposeAsync(); } catch { }
+        }
     }
 
     // ========================

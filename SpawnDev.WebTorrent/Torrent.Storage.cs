@@ -35,6 +35,9 @@ public partial class Torrent
     /// </remarks>
     public Task UnpackTask { get; private set; } = Task.CompletedTask;
 
+    /// <summary>Cancelled by <see cref="DisposeAsync"/>: stops work that writes to this torrent's storage.</summary>
+    private readonly CancellationTokenSource _lifetimeCts = new();
+
     /// <summary>
     /// Starts the unpack into content files, if this torrent uses the two-phase store and still needs one.
     /// </summary>
@@ -49,16 +52,24 @@ public partial class Torrent
     {
         if (_store is not Storage.ChunkThenContentStore ctc || ctc.IsUnpacked) return;
         if (!UnpackTask.IsCompleted) return;                     // one already in flight
+        if (Destroyed) return;
         UnpackTask = RunAsync();
 
         async Task RunAsync()
         {
             try
             {
-                var copied = await ctc.UnpackAsync().ConfigureAwait(false);
+                // Bound to the torrent's lifetime: an unpack still copying after RemoveAsync deleted the
+                // content root RE-CREATED every file there (276 MB of Big Buck Bunny survived "Delete Data").
+                var copied = await ctc.UnpackAsync(null, _lifetimeCts.Token).ConfigureAwait(false);
                 if (copied > 0)
                     Console.WriteLine($"[Torrent] '{Name}': unpacked {copied} piece(s) into content files "
                         + "- the torrent's real files are now on disk and the piece files are reclaimed.");
+            }
+            catch (OperationCanceledException) when (_lifetimeCts.IsCancellationRequested)
+            {
+                // Disposed mid-unpack. The piece files are only reclaimed after a complete copy, so the cache
+                // is still whole; a torrent that is not being removed unpacks again on its next run.
             }
             catch (Exception ex)
             {

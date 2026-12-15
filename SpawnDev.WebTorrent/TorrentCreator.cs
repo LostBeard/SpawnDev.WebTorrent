@@ -96,16 +96,13 @@ public static class TorrentCreator
             name = Uri.UnescapeDataString(uri.Segments.LastOrDefault()?.TrimEnd('/') ?? "download.bin");
         }
 
-        // Add the original URL as a web seed
+        // Add the original URL as a web seed: the EXACT file URL. A BEP 19 client (our WebConn, JS WebTorrent) appends the
+        // torrent name only to a url-list entry ending in '/', and fetches any other entry verbatim. Until 4.2.22 this added the
+        // parent directory WITHOUT a trailing slash, which every client fetched as-is (a directory URL, 404), so a torrent made
+        // from a URL could not download from its own web seed. (url-list is outside the info dict: the info-hash is unchanged.)
         options ??= new TorrentCreatorOptions();
         if (!options.WebSeeds.Contains(url))
-        {
-            var uri = new Uri(url);
-            var basePath = string.Join("/", uri.Segments.Take(uri.Segments.Length - 1));
-            var baseUrl = $"{uri.Scheme}://{uri.Authority}{basePath}".TrimEnd('/');
-            if (!options.WebSeeds.Contains(baseUrl))
-                options.WebSeeds = options.WebSeeds.Append(baseUrl).ToArray();
-        }
+            options.WebSeeds = options.WebSeeds.Append(url).ToArray();
 
         using var stream = await response.Content.ReadAsStreamAsync(ct);
         return await CreateFromStreamAsync(name, stream, length, options, ct);

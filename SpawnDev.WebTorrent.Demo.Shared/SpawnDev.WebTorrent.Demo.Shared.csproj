@@ -12,7 +12,6 @@
 
 	<ItemGroup>
 		<ProjectReference Include="..\SpawnDev.WebTorrent\SpawnDev.WebTorrent.csproj" />
-		<ProjectReference Include="..\SpawnDev.WebTorrent.Server\SpawnDev.WebTorrent.Server.csproj" />
 	</ItemGroup>
 
 	<ItemGroup>

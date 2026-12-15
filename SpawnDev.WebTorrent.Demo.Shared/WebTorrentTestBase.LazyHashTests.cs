@@ -11,14 +11,14 @@ namespace SpawnDev.WebTorrent.Demo.Shared;
 /// </summary>
 public abstract partial class WebTorrentTestBase
 {
-    // The hub /hf web seed serves the same small ONNX model used by the HuggingFaceProxy tests, with byte-range
-    // support — the exact shape a model download has.
-    private static string LazyHubUrl => $"{HubBaseUrl}/hf/{HfRepoId}/{HfFilePath}";
+    // models.spawndev.com (R2) serves the same small ONNX model the web-seed tests use, with byte-range support: the exact
+    // shape a model download has. (Until 2026-12-15 this was the hub's /hf/ proxy URL.)
+    private static string LazyModelsUrl => ModelsTestUrl;
 
     [TestMethod(Timeout = 300000, RetryCount = 2, Category = "HeavyModel")]
     public async Task LazyHash_AddUrl_Downloads_FinalizesInfohashMatchesEager()
     {
-        var url = LazyHubUrl;
+        var url = LazyModelsUrl;
 
         // Reference: build the torrent EAGERLY (download + hash the whole file) → the infohash we must reproduce.
         string expectedInfohash;
@@ -67,7 +67,7 @@ public abstract partial class WebTorrentTestBase
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")
             || ex.Message.Contains("magnet") || ex.Message.Contains("preparing") || ex is TimeoutException)
         {
-            throw new UnsupportedTestException($"hub/network unavailable: {ex.Message}");
+            throw new UnsupportedTestException($"models.spawndev.com/network unavailable: {ex.Message}");
         }
         finally { await client.DisposeAsync(); }
     }
@@ -76,12 +76,12 @@ public abstract partial class WebTorrentTestBase
     /// Random-access read WHILE downloading — the whole point of making it a torrent vs a dumb HTTP stream. Right
     /// after a lazy add (before the file is fully down), read a TAIL range; the read must drive ONLY the covering
     /// pieces to fetch (via HTTP Range from the web seed) and return the correct bytes — matching a direct Range
-    /// GET of the same span. Mirrors HuggingFaceProxy_TailSeekRead but for a Lazy-Hash torrent.
+    /// GET of the same span. Mirrors WebSeed_TailSeekRead but for a Lazy-Hash torrent.
     /// </summary>
     [TestMethod(Timeout = 300000, RetryCount = 2, Category = "HeavyModel")]
     public async Task LazyHash_RandomAccessRead_MidDownload_MatchesDirectRange()
     {
-        var url = LazyHubUrl;
+        var url = LazyModelsUrl;
         var client = new WebTorrentClient();
         try
         {
@@ -119,7 +119,7 @@ public abstract partial class WebTorrentTestBase
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")
             || ex.Message.Contains("magnet") || ex.Message.Contains("preparing") || ex is TimeoutException)
         {
-            throw new UnsupportedTestException($"hub/network unavailable: {ex.Message}");
+            throw new UnsupportedTestException($"models.spawndev.com/network unavailable: {ex.Message}");
         }
         finally { await client.DisposeAsync(); }
     }
@@ -137,7 +137,7 @@ public abstract partial class WebTorrentTestBase
     {
         var fs = Client.AsyncFileSystem;
         if (fs == null) throw new UnsupportedTestException("no OPFS (desktop runtime) — lazy persistence is browser-only");
-        var url = LazyHubUrl;
+        var url = LazyModelsUrl;
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
 
         string infohash; long fileLen; int pieceCount;
@@ -157,7 +157,7 @@ public abstract partial class WebTorrentTestBase
         catch (UnsupportedTestException) { throw; }
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")
             || ex.Message.Contains("preparing") || ex is TimeoutException)
-        { throw new UnsupportedTestException($"hub/network unavailable: {ex.Message}"); }
+        { throw new UnsupportedTestException($"models.spawndev.com/network unavailable: {ex.Message}"); }
         finally { await client1.DisposeAsync(); }
 
         // Session 2 (= page reload): a NEW client over the SAME OPFS restores from storage. No web seed needed.
@@ -217,7 +217,7 @@ public abstract partial class WebTorrentTestBase
     {
         var fs = Client.AsyncFileSystem;
         if (fs == null) throw new UnsupportedTestException("no OPFS (desktop runtime) - the eviction case is browser-only");
-        var url = LazyHubUrl;
+        var url = LazyModelsUrl;
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
 
         var client = new WebTorrentClient(new WebTorrentClientOptions { AsyncFileSystem = fs });
@@ -256,7 +256,7 @@ public abstract partial class WebTorrentTestBase
         catch (UnsupportedTestException) { throw; }
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")
             || ex.Message.Contains("preparing") || ex is TimeoutException)
-        { throw new UnsupportedTestException($"hub/network unavailable: {ex.Message}"); }
+        { throw new UnsupportedTestException($"models.spawndev.com/network unavailable: {ex.Message}"); }
         finally { await client.DisposeAsync(); }
     }
 
@@ -289,7 +289,7 @@ public abstract partial class WebTorrentTestBase
     {
         var fs = Client.AsyncFileSystem;
         if (fs == null) throw new UnsupportedTestException("no OPFS (desktop runtime) - lazy persistence is browser-only");
-        var url = LazyHubUrl;
+        var url = LazyModelsUrl;
         using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(4));
 
         // Client 1 downloads the whole file and is DELIBERATELY LEFT ALIVE.
@@ -337,7 +337,7 @@ public abstract partial class WebTorrentTestBase
         catch (UnsupportedTestException) { throw; }
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")
             || ex.Message.Contains("preparing") || ex is TimeoutException)
-        { throw new UnsupportedTestException($"hub/network unavailable: {ex.Message}"); }
+        { throw new UnsupportedTestException($"models.spawndev.com/network unavailable: {ex.Message}"); }
         finally { await client1.DisposeAsync(); }
     }
 
@@ -352,7 +352,7 @@ public abstract partial class WebTorrentTestBase
     {
         var fs = Client.AsyncFileSystem;
         if (fs == null) throw new UnsupportedTestException("no OPFS (desktop runtime) — the zero-copy span path is browser-only");
-        var url = LazyHubUrl;
+        var url = LazyModelsUrl;
 
         // Reference infohash (eager) — also proves the zero-copy SubtleCrypto compute matches eager .NET hashing.
         string expectedInfohash;
@@ -393,25 +393,25 @@ public abstract partial class WebTorrentTestBase
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")
             || ex.Message.Contains("preparing") || ex is TimeoutException)
         {
-            throw new UnsupportedTestException($"hub/network unavailable: {ex.Message}");
+            throw new UnsupportedTestException($"models.spawndev.com/network unavailable: {ex.Message}");
         }
         finally { await client.DisposeAsync(); }
     }
 
     /// <summary>
     /// SPEED — the real production case (Rule 5: test the full case, not a 10 MB subset). Download a ~0.5 GB GGUF
-    /// model from the hub web seed via lazy-hash and assert it finishes well under 60s. The hub is on a 1 Gb LAN and
-    /// the WAN is 500 Mb symmetric fiber, so this is bandwidth-bound: a 0.5 GB model must NOT take minutes — that
+    /// model from models.spawndev.com (R2) via lazy-hash and assert it finishes well under 60s. The WAN is 500 Mb symmetric
+    /// fiber, so this is bandwidth-bound: a 0.5 GB model must NOT take minutes — that
     /// would mean per-piece overhead (OPFS writes / digests / interop) is dominating, not the link. Measures the
     /// pure background DOWNLOAD (waits for Done), not the model load. Browser-only (OPFS zero-copy path).
     /// </summary>
     [TestMethod(Timeout = 240000, RetryCount = 1, Category = "HeavyModel")]
-    public async Task LazyHash_LargeModel_DownloadsFastFromHub()
+    public async Task LazyHash_LargeModel_DownloadsFastFromModelsHost()
     {
         var fs = Client.AsyncFileSystem;
         if (fs == null) throw new UnsupportedTestException("no OPFS (desktop runtime) — the zero-copy download path is browser-only");
         // ~0.5 GB Q8_0 GGUF — the actual model the /ai-chat demo serves.
-        var url = $"{HubBaseUrl}/hf/Qwen/Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q8_0.gguf";
+        var url = ModelsFileUrl("Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q8_0.gguf");
 
         var client = new WebTorrentClient(new WebTorrentClientOptions { AsyncFileSystem = fs });
         try
@@ -421,7 +421,7 @@ public abstract partial class WebTorrentTestBase
             var t = await client.AddAsync(url, ct: cts.Token);
             var f = t.Files[0];
             if (f.Length < 200L * 1024 * 1024)
-                throw new Exception($"expected a ~0.5 GB model, got {f.Length} B — wrong URL or hub cold");
+                throw new Exception($"expected a ~0.5 GB model, got {f.Length} B — wrong URL");
 
             // The whole file is selected (deselect=false), so it downloads in the background. Time it to Done.
             var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -434,7 +434,7 @@ public abstract partial class WebTorrentTestBase
             if (!t.Done)
                 throw new Exception($"download did NOT finish: {t.CompletedPieces}/{t.PieceCount} pieces ({mb:F0} MB) in {sw.Elapsed.TotalSeconds:F0}s = {mbps:F1} MB/s");
             if (sw.Elapsed.TotalSeconds > 60)
-                throw new Exception($"TOO SLOW: {mb:F0} MB in {sw.Elapsed.TotalSeconds:F1}s = {mbps:F1} MB/s ({t.PieceCount} pieces @ {t.PieceLength / 1024}KiB) — must be < 60s on LAN/fiber");
+                throw new Exception($"TOO SLOW: {mb:F0} MB in {sw.Elapsed.TotalSeconds:F1}s = {mbps:F1} MB/s ({t.PieceCount} pieces @ {t.PieceLength / 1024}KiB) — must be < 60s on 500 Mb fiber");
 
             Console.WriteLine($"[LazyHash] LARGE MODEL: {mb:F0} MB in {sw.Elapsed.TotalSeconds:F1}s = {mbps:F1} MB/s ({t.PieceCount} pieces @ {t.PieceLength / 1024}KiB)");
         }
@@ -442,16 +442,16 @@ public abstract partial class WebTorrentTestBase
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")
             || ex.Message.Contains("preparing") || ex is TimeoutException)
         {
-            throw new UnsupportedTestException($"hub/network unavailable: {ex.Message}");
+            throw new UnsupportedTestException($"models.spawndev.com/network unavailable: {ex.Message}");
         }
         finally { await client.DisposeAsync(); }
     }
 
     /// <summary>
-    /// Lazy-Hash + DESELECT: the one combination nothing covered. ILGPU.ML's model inspector adds a hub model
+    /// Lazy-Hash + DESELECT: the one combination nothing covered. ILGPU.ML's model inspector adds a model
     /// by URL (so: a Lazy-Hash torrent) with <c>Deselect = true</c> and reads only structure, expecting the
     /// weights never to be fetched. Deselect-on-MAGNET is covered by
-    /// <c>HuggingFaceProxy_DeselectedRead_DownloadsOnlyTouchedPieces</c> and lazy random-access is covered by
+    /// <c>WebSeed_DeselectedRead_DownloadsOnlyTouchedPieces</c> and lazy random-access is covered by
     /// <c>LazyHash_RandomAccessRead_MidDownload_MatchesDirectRange</c>, but the INTERSECTION - deselect on a
     /// lazy torrent, whose piece hashes are zeroed placeholders and whose piece length is chosen by
     /// <see cref="Torrent.LazyPieceLength"/> rather than by a real .torrent - had no test at all. That gap is
@@ -468,7 +468,7 @@ public abstract partial class WebTorrentTestBase
     [TestMethod(Timeout = 300000, RetryCount = 2, Category = "HeavyModel")]
     public async Task LazyHash_DeselectedRead_DoesNotFetchBeyondTheReadSpan()
     {
-        var url = LazyHubUrl;
+        var url = LazyModelsUrl;
         var client = new WebTorrentClient();
         try
         {
@@ -531,7 +531,7 @@ public abstract partial class WebTorrentTestBase
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")
             || ex.Message.Contains("preparing") || ex is TimeoutException)
         {
-            throw new UnsupportedTestException($"hub/network unavailable: {ex.Message}");
+            throw new UnsupportedTestException($"models.spawndev.com/network unavailable: {ex.Message}");
         }
         finally { await client.DisposeAsync(); }
     }

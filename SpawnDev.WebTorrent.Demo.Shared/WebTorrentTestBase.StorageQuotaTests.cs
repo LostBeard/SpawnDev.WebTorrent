@@ -25,7 +25,7 @@ public abstract partial class WebTorrentTestBase
         if (fs == null) throw new UnsupportedTestException("no OPFS (desktop runtime) — the zero-copy store path is browser-only");
         // A many-piece model so a runaway (169 identical GETs) would be unmistakable; quota pauses after the first
         // few spans, so despite the size the test transfers only ~tens of MB before pausing.
-        var url = $"{HubBaseUrl}/hf/Qwen/Qwen2.5-0.5B-Instruct-GGUF/qwen2.5-0.5b-instruct-q8_0.gguf";
+        var url = ModelsFileUrl("Qwen/Qwen2.5-0.5B-Instruct-GGUF", "qwen2.5-0.5b-instruct-q8_0.gguf");
 
         AsyncFSChunkStore.TestThrowQuotaForever = false;
         AsyncFSChunkStore.TestThrowTransientOnPutCount = 0;
@@ -91,7 +91,7 @@ public abstract partial class WebTorrentTestBase
     {
         var fs = Client.AsyncFileSystem;
         if (fs == null) throw new UnsupportedTestException("no OPFS (desktop runtime) — the zero-copy store path is browser-only");
-        var url = LazyHubUrl;
+        var url = LazyModelsUrl;
 
         AsyncFSChunkStore.TestThrowQuotaForever = false;
         AsyncFSChunkStore.TestThrowTransientOnPutCount = 0;

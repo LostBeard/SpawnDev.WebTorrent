@@ -1,105 +1,168 @@
-using System.Net.Http.Json;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using SpawnDev.UnitTesting;
 using SpawnDev.WebTorrent;
 
 namespace SpawnDev.WebTorrent.Demo.Shared;
 
 /// <summary>
-/// Live integration against the SpawnDev HuggingFace proxy hub (hub.spawndev.com). Proves the
-/// production model-delivery path: a browser asks the proxy for a magnet, adds it, and resolves
-/// metadata WITHOUT any peer in the swarm — because the magnet carries an HTTP exact-source
-/// (<c>xs=</c>) URL to the full .torrent. Before the <c>xs=</c> fetch existed, the first client
-/// (zero peers, web-seed-only hub) had no ut_metadata source and stalled forever. These tests
-/// guard that bootstrap. Requires internet; the hub fetches the model from HuggingFace on the
-/// first request, so the magnet GET can be slow on a cold cache (generous timeout).
+/// Live web-seed integration against models.spawndev.com, the R2 CDN our projects load models from. A torrent is built from a
+/// mirrored model file (the file URL is its BEP 19 web seed) and downloaded with zero peers, so every byte comes over HTTP ranges.
 /// </summary>
+/// <remarks>
+/// Until 2026-12-15 these tests asked the hub's Hugging Face proxy (<c>hub.spawndev.com:44365/magnet/...</c>) for a magnet and
+/// downloaded through its <c>/hf/</c> web seed. The hub is (almost) only a tracker now and models come from R2, so the tests build
+/// their own torrent from the R2 file: same model, same shape (BEP 52 v2, 1 MiB pieces) as the hub produced. Requires internet.
+/// </remarks>
 public abstract partial class WebTorrentTestBase
 {
-    // Public hub running SpawnDev.WebTorrent.Server.HuggingFace.
-    const string HubBaseUrl = "https://hub.spawndev.com:44365";
+    // A small, real ONNX model file (10.2 MB) mirrored on models.spawndev.com ({repo}/resolve/main/{path}).
+    const string ModelsTestRepo = "onnx-community/mobilenetv3_small_100.lamb_in1k";
+    const string ModelsTestPath = "onnx/model.onnx";
 
-    // A small, real ONNX model file. The proxy resolves it to
-    // https://huggingface.co/{repo}/resolve/main/{path} upstream, caches + torrents it.
-    const string HfRepoId = "onnx-community/mobilenetv3_small_100.lamb_in1k";
-    const string HfFilePath = "onnx/model.onnx";
+    private static string ModelsFileUrl(string repo, string path) => $"https://models.spawndev.com/{repo}/resolve/main/{path}";
+    private static string ModelsTestUrl => ModelsFileUrl(ModelsTestRepo, ModelsTestPath);
 
-    private sealed record MagnetResult(string MagnetUri, string RepoId, string FilePath, string WebSeed);
+    private static byte[]? _modelsTestTorrent;
+    private static readonly SemaphoreSlim _modelsTestTorrentGate = new(1, 1);
 
-    /// <summary>Ask the proxy for a magnet. Blocks server-side until the file is fetched + torrented.</summary>
-    private static async Task<string> GetHubMagnetAsync(HttpClient http)
+    /// <summary>
+    /// The test model as a .torrent: v2, 1 MiB pieces, the R2 file URL as its only web seed, no trackers. Built once per run
+    /// (it streams and hashes the whole 10 MB file).
+    /// </summary>
+    private static async Task<byte[]> GetModelsTestTorrentAsync()
     {
-        // 120s: a cold-cache first request makes the hub download + SHA-256 hash the whole file.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-        var url = $"{HubBaseUrl}/magnet/{HfRepoId}/{HfFilePath}";
-        var result = await http.GetFromJsonAsync<MagnetResult>(url, cts.Token);
-        if (result == null || string.IsNullOrEmpty(result.MagnetUri))
-            throw new Exception($"Hub returned no magnet for {HfRepoId}/{HfFilePath} ({url})");
-        return result.MagnetUri;
+        if (_modelsTestTorrent != null) return _modelsTestTorrent;
+        await _modelsTestTorrentGate.WaitAsync();
+        try
+        {
+            if (_modelsTestTorrent != null) return _modelsTestTorrent;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
+            var (bytes, _) = await TorrentCreator.CreateFromUrlAsync(ModelsTestUrl, new TorrentCreatorOptions
+            {
+                MetaVersion = 2,
+                PieceLength = 1 << 20,
+                WebSeeds = new[] { ModelsTestUrl },
+            }, cts.Token);
+            return _modelsTestTorrent = bytes;
+        }
+        finally { _modelsTestTorrentGate.Release(); }
     }
 
     /// <summary>
-    /// Core guard: a hub magnet must resolve metadata peer-free via its HTTP exact-source.
-    /// This is the test that FAILS without the xs= bootstrap (no peers + web-seed-only hub).
+    /// A torrent made by <see cref="TorrentCreator.CreateFromUrlAsync"/> with NO web seeds of its own must download from the URL it
+    /// was made from. Until 4.2.22 the default web seed was the file's parent directory without a trailing slash, which a BEP 19
+    /// client fetches verbatim (404), so such a torrent had a web seed that could serve nothing.
     /// </summary>
-    [TestMethod(Timeout = 240000, RetryCount = 2)]
-    public async Task HuggingFaceProxy_Magnet_ResolvesMetadataPeerFree()
+    [TestMethod(Timeout = 120000, RetryCount = 1)]
+    public async Task TorrentCreator_CreateFromUrl_DefaultWebSeedServesTheFile()
     {
-        using var http = new HttpClient();
-        var magnet = await GetHubMagnetAsync(http);
+        var url = ModelsFileUrl("LostBeard/spawnscene-models", "README.md");
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var (bytes, meta) = await TorrentCreator.CreateFromUrlAsync(url, ct: cts.Token);
+        var seeds = meta.UrlList ?? Array.Empty<string>();
+        if (!seeds.Contains(url))
+            throw new Exception($"the default web seed is not the file URL: [{string.Join(", ", seeds)}], expected {url}");
 
         var client = new WebTorrentClient();
         try
         {
+            var torrent = client.Add(bytes);
+            var data = await torrent.Files[0].ReadAsync(0, (int)torrent.Files[0].Length, cts.Token);
+            if (data.Length != torrent.Files[0].Length || data.Length == 0)
+                throw new Exception($"read {data.Length} of {torrent.Files[0].Length} bytes from the default web seed");
+        }
+        finally { await client.DisposeAsync(); }
+    }
+
+    /// <summary>
+    /// A magnet with an HTTP exact source (<c>xs=</c>) pointing at the .torrent resolves metadata with ZERO peers. Without the
+    /// <c>xs=</c> fetch, the first client of a web-seed-only torrent had no ut_metadata source and stalled forever. The .torrent is
+    /// served from a loopback HTTP listener, so this runs on desktop only (a browser cannot listen).
+    /// </summary>
+    [TestMethod(Timeout = 240000, RetryCount = 2)]
+    public async Task WebSeed_ExactSourceMagnet_ResolvesMetadataPeerFree()
+    {
+        if (OperatingSystem.IsBrowser())
+            throw new UnsupportedTestException("the .torrent is served from a loopback listener; a browser cannot listen on a port");
+
+        var torrentBytes = await GetModelsTestTorrentAsync();
+        string baseMagnet;
+        await using (var probe = new WebTorrentClient())
+            baseMagnet = probe.Add(torrentBytes).ComputedMagnetUri;
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var serveCts = new CancellationTokenSource();
+        int served = 0;
+        var serve = Task.Run(async () =>
+        {
+            while (!serveCts.IsCancellationRequested)
+            {
+                TcpClient conn;
+                try { conn = await listener.AcceptTcpClientAsync(serveCts.Token); } catch { return; }
+                using (conn)
+                {
+                    var stream = conn.GetStream();
+                    var buf = new byte[4096];
+                    try { await stream.ReadAsync(buf, serveCts.Token); } catch { continue; }
+                    var header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/x-bittorrent\r\nContent-Length: {torrentBytes.Length}\r\nConnection: close\r\n\r\n");
+                    await stream.WriteAsync(header);
+                    await stream.WriteAsync(torrentBytes);
+                    Interlocked.Increment(ref served);
+                }
+            }
+        });
+
+        var magnet = baseMagnet + "&xs=" + Uri.EscapeDataString($"http://127.0.0.1:{port}/model.torrent");
+        var client = new WebTorrentClient();
+        try
+        {
             var torrent = client.Add(magnet);
-
-            // The magnet must carry an HTTP exact-source — that is what enables peer-free metadata.
             if (string.IsNullOrEmpty(torrent.ExactSourceUrl))
-                throw new Exception(
-                    "hub magnet has no HTTP xs= exact-source; cannot bootstrap metadata peer-free. " +
-                    $"magnet={magnet}");
+                throw new Exception($"the magnet's xs= was not parsed into ExactSourceUrl: {magnet}");
 
-            // No peers should be needed — metadata comes from the xs= .torrent over HTTP.
             var deadline = DateTime.UtcNow.AddSeconds(45);
             while (!torrent.HasMetadata && DateTime.UtcNow < deadline)
-                await Task.Delay(500);
+                await Task.Delay(200);
 
             if (!torrent.HasMetadata)
-                throw new Exception(
-                    $"no metadata after 45s with zero peers (peers={torrent.NumPeers}). " +
-                    "The HTTP xs= exact-source .torrent fetch did not resolve metadata.");
-
-            if (torrent.Files == null || torrent.Files.Length < 1)
-                throw new Exception("metadata resolved but Files is empty");
-
-            if (torrent.Files[0].Length <= 0)
-                throw new Exception($"file length is {torrent.Files[0].Length}; expected > 0");
+                throw new Exception($"no metadata after 45 s with zero peers (peers={torrent.NumPeers}, .torrent served {served}x): the xs= fetch did not resolve metadata");
+            if (served < 1)
+                throw new Exception("metadata resolved but the exact source was never fetched: it came from somewhere else");
+            if (torrent.Files == null || torrent.Files.Length < 1 || torrent.Files[0].Length <= 0)
+                throw new Exception("metadata resolved but Files is empty or zero-length");
         }
         finally
         {
+            serveCts.Cancel();
+            listener.Stop();
             await client.DisposeAsync();
+            try { await serve; } catch { }
         }
     }
 
     /// <summary>
-    /// ZERO-COPY browser web-seed download: on an OPFS-backed store (browser), a single-file hub torrent
+    /// ZERO-COPY browser web-seed download: on an OPFS-backed store (browser), a single-file models.spawndev.com torrent
     /// downloads with each piece's bytes staying in JS end to end (browser fetch -> SubtleCrypto 16 KiB-leaf
     /// hashes -> .NET Merkle tree over only the 32-byte hashes -> OPFS write) — the piece data NEVER enters
     /// the .NET/WASM heap. Asserts the zero-copy path actually fired (ZeroCopyPiecesVerified > 0) and the
     /// download completed (so every piece passed SubtleCrypto+Merkle verification). Browser/OPFS-only;
-    /// desktop uses the byte[] path (covered by the other HF tests).
+    /// desktop uses the byte[] path (covered by the other web-seed tests).
     /// </summary>
     [TestMethod(Timeout = 240000, RetryCount = 1)]
-    public async Task HuggingFaceProxy_ZeroCopy_BrowserOpfsDownload()
+    public async Task WebSeed_ZeroCopy_BrowserOpfsDownload()
     {
         if (!OperatingSystem.IsBrowser())
             throw new UnsupportedTestException("Zero-copy web-seed download is browser/OPFS-only");
 
-        using var http = new HttpClient();
-        var magnet = await GetHubMagnetAsync(http);
+        var torrentBytes = await GetModelsTestTorrentAsync();
 
         // The shared Client has an OPFS AsyncFileSystem in the browser -> AsyncFSChunkStore
         // (SupportsUint8Array) -> the zero-copy web-seed path fires for this single-file torrent.
-        var torrent = Client.Add(magnet);
+        var torrent = Client.Add(torrentBytes);
         try
         {
             var deadline = DateTime.UtcNow.AddSeconds(120);
@@ -141,7 +204,7 @@ public abstract partial class WebTorrentTestBase
     /// per-leaf <c>Set</c> loop AND the single big <c>ReadBytes</c>, which are exactly the two terms being
     /// compared. This test exists so that never silently happens again.
     /// <para>
-    /// ⭐ MEASURED 2026-09-14, hub mobilenetv3 model, 1 MiB pieces (64 leaves), 10 pieces, browser:
+    /// ⭐ MEASURED 2026-09-14, mobilenetv3 model (then from the hub, now models.spawndev.com), 1 MiB pieces (64 leaves), 10 pieces, browser:
     /// </para>
     /// <code>
     ///   v2Wall 82.2 ms | digestFire 45.6 (55.5%) digestWait 10.5 (12.8%) leafSet 16.3 (19.8%)
@@ -166,12 +229,11 @@ public abstract partial class WebTorrentTestBase
         if (!OperatingSystem.IsBrowser())
             throw new UnsupportedTestException("Zero-copy verify is browser/OPFS-only");
 
-        using var http = new HttpClient();
-        var magnet = await GetHubMagnetAsync(http);
+        var torrentBytes = await GetModelsTestTorrentAsync();
 
         Torrent.EnableZcProfiling = true;
         Torrent.ResetZcProfile();
-        var torrent = Client.Add(magnet);
+        var torrent = Client.Add(torrentBytes);
         try
         {
             var deadline = DateTime.UtcNow.AddSeconds(120);
@@ -209,27 +271,25 @@ public abstract partial class WebTorrentTestBase
     }
 
     /// <summary>
-    /// AddAsync (documented in README + Docs/huggingface.md) must return a ready torrent once
-    /// metadata resolves, then a range read must pull real bytes from the HTTP web seed.
+    /// A torrent added with zero peers must read real bytes from its HTTP web seed (range requests to models.spawndev.com).
     /// </summary>
     [TestMethod(Timeout = 240000, RetryCount = 2)]
-    public async Task HuggingFaceProxy_AddAsync_ReadsBytesFromWebSeed()
+    public async Task WebSeed_Add_ReadsBytesFromWebSeed()
     {
-        using var http = new HttpClient();
-        var magnet = await GetHubMagnetAsync(http);
+        var torrentBytes = await GetModelsTestTorrentAsync();
 
         var client = new WebTorrentClient();
         try
         {
             using var addCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-            var torrent = await client.AddAsync(magnet, ct: addCts.Token);
+            var torrent = client.Add(torrentBytes);
 
             if (!torrent.HasMetadata)
-                throw new Exception("AddAsync returned but torrent has no metadata");
+                throw new Exception("Add returned but torrent has no metadata");
             if (torrent.Files == null || torrent.Files.Length < 1)
-                throw new Exception("AddAsync returned but Files is empty");
+                throw new Exception("Add returned but Files is empty");
 
-            // Read the first 4 KiB — served by the hub web seed (zero peers in the swarm).
+            // Read the first 4 KiB, served by the web seed (zero peers in the swarm).
             var head = await torrent.Files[0].ReadAsync(0, 4096, addCts.Token);
             if (head == null || head.Length == 0)
                 throw new Exception("read 0 bytes from web seed");
@@ -253,28 +313,27 @@ public abstract partial class WebTorrentTestBase
     /// worst case: before the fix, the read stalled ~21s (browser) because nothing kicked requests
     /// and the walk hadn't reached the tail. After the fix it resolves the tail piece directly, so
     /// even over the network + a fresh client it returns well under the old stall. Threshold is
-    /// generous (network + cold metadata) but far below the broken behavior.
+    /// generous (network) but far below the broken behavior.
     /// </summary>
     [TestMethod(Timeout = 240000, RetryCount = 2)]
-    public async Task HuggingFaceProxy_TailSeekRead_IsPrioritized()
+    public async Task WebSeed_TailSeekRead_IsPrioritized()
     {
-        using var http = new HttpClient();
-        var magnet = await GetHubMagnetAsync(http);
+        var torrentBytes = await GetModelsTestTorrentAsync();
 
         var client = new WebTorrentClient();
         try
         {
             using var addCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-            var torrent = await client.AddAsync(magnet, ct: addCts.Token);
+            var torrent = client.Add(torrentBytes);
 
             if (torrent.Files == null || torrent.Files.Length < 1 || torrent.Files[0].Length <= 0)
-                throw new Exception("AddAsync returned but Files is empty or zero-length");
+                throw new Exception("Add returned but Files is empty or zero-length");
 
             var file = torrent.Files[0];
             int chunk = (int)Math.Min(4096, file.Length);
             long tailOffset = file.Length - chunk;
 
-            // Time ONLY the tail read (not the magnet fetch / metadata resolve).
+            // Time ONLY the tail read (not the torrent build / add).
             using var readCts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var startUtc = DateTime.UtcNow;
             var tail = await file.ReadAsync(tailOffset, chunk, readCts.Token);
@@ -300,26 +359,25 @@ public abstract partial class WebTorrentTestBase
     }
 
     /// <summary>
-    /// On-demand inspect guard. Adding a hub model DESELECTED + a small range read must download
+    /// On-demand inspect guard. Adding a model DESELECTED + a small range read must download
     /// ONLY the touched pieces, not the whole file — this is what lets the Model Inspector read
     /// graph structure from a multi-GB checkpoint without pulling weights. Without the fix,
     /// ReadFileAsync auto-selected the entire file (it saw no selections) and downloaded everything.
     /// Reads the ONNX header and asserts <c>torrent.Downloaded</c> is ~one piece, far below the file.
     /// </summary>
     [TestMethod(Timeout = 240000, RetryCount = 2)]
-    public async Task HuggingFaceProxy_DeselectedRead_DownloadsOnlyTouchedPieces()
+    public async Task WebSeed_DeselectedRead_DownloadsOnlyTouchedPieces()
     {
-        using var http = new HttpClient();
-        var magnet = await GetHubMagnetAsync(http);
+        var torrentBytes = await GetModelsTestTorrentAsync();
 
         var client = new WebTorrentClient();
         try
         {
             using var addCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-            var torrent = await client.AddAsync(magnet, new AddTorrentOptions { Deselect = true }, addCts.Token);
+            var torrent = client.Add(torrentBytes, new AddTorrentOptions { Deselect = true });
 
             if (torrent.Files == null || torrent.Files.Length < 1 || torrent.Files[0].Length <= 0)
-                throw new Exception("AddAsync returned but Files is empty or zero-length");
+                throw new Exception("Add returned but Files is empty or zero-length");
 
             var file = torrent.Files[0];
             int chunk = (int)Math.Min(4096, file.Length);

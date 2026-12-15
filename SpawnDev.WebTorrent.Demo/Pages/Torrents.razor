@@ -871,10 +871,42 @@
                     length = t.Length,
                     downloadSpeed = t.DownloadSpeed,
                     uploaded = t.Uploaded,
+                    // Per connection: who, how many bytes each way, and the ICE route ("direct (...)" / "relayed (...)"), so a slow run
+                    // can be told apart: a relayed leg vs a slow direct one.
+                    wires = t.GetWires().Select(w => new
+                    {
+                        address = w.RemoteAddress,
+                        downloaded = w.Downloaded,
+                        uploaded = w.Uploaded,
+                        route = RouteOf(w),
+                    }).ToList(),
                 }).ToList(),
             });
         }
         catch { }
+    }
+
+    // Selected ICE route per wire, read once it exists (GetSelectedRouteAsync is null until connected).
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Wire, string> _routes = new();
+    private readonly HashSet<Wire> _routeReads = new();
+    private string? RouteOf(Wire w)
+    {
+        if (_routes.TryGetValue(w, out var known)) return known;
+        if (w.SimplePeer is not RtcPeer { PeerConnection: { } pc }) return null;
+        lock (_routeReads) { if (!_routeReads.Add(w)) return null; }
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var route = await pc.GetSelectedRouteAsync();
+                    if (route != null) _routes.AddOrUpdate(w, route.ToString());
+                }
+                catch { }
+                finally { lock (_routeReads) _routeReads.Remove(w); }
+            });
+        }
+        return null;
     }
 
     private void QuickAdd(string magnet)

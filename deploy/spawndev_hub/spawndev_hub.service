@@ -1,5 +1,5 @@
 [Unit]
-Description="SpawnDev.WebTorrent Hub - Torrent Tracker + HuggingFace Proxy"
+Description="SpawnDev.WebTorrent Hub - Torrent Tracker + STUN/TURN"
 #
 # copy this file to the location below
 # /etc/systemd/system/spawndev_hub.service

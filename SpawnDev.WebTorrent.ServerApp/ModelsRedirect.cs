@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.AspNetCore.Http;
 
-namespace SpawnDev.WebTorrent.Server.HuggingFace;
+namespace SpawnDev.WebTorrent.ServerApp;
 
 /// <summary>
 /// Options for <see cref="ModelsRedirect"/>.
@@ -138,10 +138,11 @@ public static class ModelsRedirectMap
 }
 
 /// <summary>
-/// Middleware for the hub's DEPRECATED model endpoints (<c>/hf</c>, <c>/ollama</c>, <c>/src</c>, <c>/model</c>,
+/// Middleware for the hub's RETIRED model endpoints (<c>/hf</c>, <c>/ollama</c>, <c>/src</c>, <c>/model</c>,
 /// <c>/torrent</c>, <c>/magnet</c>): every hit is counted and logged so we can see who still uses them, and a request
-/// whose file really exists on the models host is answered with a 307 to it. Anything else falls through to the old
-/// proxy untouched, so no existing client breaks.
+/// whose file really exists on the models host is answered with a 307 to it. Everything else is 410 Gone: the proxies
+/// behind these paths were removed on 2026-12-15 (models come from models.spawndev.com, falling back to Hugging Face;
+/// SpawnDev.ILGPU.ML.WebTorrent 1.0.8+ builds its magnets from models.spawndev.com's .torrent files).
 /// </summary>
 /// <remarks>
 /// Register AFTER <c>UseCors()</c> so the 307 carries <c>Access-Control-Allow-Origin</c>; a browser rejects a
@@ -184,15 +185,15 @@ public sealed class ModelsRedirect
         {
             target = ModelsRedirectMap.ToUrl(_options.BaseUrl, key);
             var exists = await ExistsAsync(target, ctx.RequestAborted);
-            outcome = exists switch { true => "redirected", false => "legacy-not-mirrored", _ => "legacy-check-failed" };
+            outcome = exists switch { true => "redirected", false => "gone-not-mirrored", _ => "unavailable-check-failed" };
         }
         else if (!_options.Enabled)
         {
-            outcome = "legacy-disabled";
+            outcome = "gone-disabled";
         }
         else
         {
-            outcome = endpoint is "hf" or "ollama" or "src" ? "legacy-no-mapping" : "legacy-no-equivalent";
+            outcome = endpoint is "hf" or "ollama" or "src" ? "gone-no-mapping" : "gone-no-equivalent";
         }
 
         Record(ctx, endpoint, outcome, path, target);
@@ -204,7 +205,18 @@ public sealed class ModelsRedirect
             ctx.Response.Redirect(target!, permanent: false, preserveMethod: true);   // 307
             return;
         }
-        await next();
+        // The proxy that used to answer here is gone. 503 when the models host could not be asked (try again), else 410.
+        ctx.Response.StatusCode = outcome == "unavailable-check-failed" ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status410Gone;
+        if (ctx.Response.StatusCode == StatusCodes.Status503ServiceUnavailable) ctx.Response.Headers.RetryAfter = "30";
+        await ctx.Response.WriteAsJsonAsync(new
+        {
+            error = ctx.Response.StatusCode == StatusCodes.Status410Gone
+                ? "hub.spawndev.com no longer serves models or proxies sources (retired 2026-12-15)."
+                : "could not check models.spawndev.com for this file; try again.",
+            models = _options.BaseUrl + "/<org>/<repo>/resolve/main/<file>",
+            fallback = "https://huggingface.co/<org>/<repo>/resolve/main/<file>",
+            torrents = _options.BaseUrl + "/<org>/<repo>/resolve/main/<file>.torrent (mirrored repos; see mirror-manifest.json)",
+        }, ctx.RequestAborted);
     }
 
     /// <summary>Does the object exist on the models host? Null when it could not be determined (network error).</summary>

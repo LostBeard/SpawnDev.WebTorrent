@@ -7,7 +7,8 @@ namespace SpawnDev.WebTorrent.Demo.Shared;
 
 /// <summary>
 /// Live integration for the hub's DEPRECATED model endpoints (<c>/hf</c>, <c>/ollama</c>, <c>/src</c>), which now answer
-/// 307 to https://models.spawndev.com when the file is mirrored there and fall through to the old proxy when it is not.
+/// 307 to https://models.spawndev.com when the file is mirrored there and 410 Gone when it is not (the proxies behind them were
+/// retired on 2026-12-15).
 /// Real hub, real models host, no mocks.
 ///
 /// <para>
@@ -117,23 +118,27 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod(Timeout = 300000)]
-    public async Task ModelsRedirect_FilesNotMirroredFallThroughToTheOldProxy_Desktop()
+    public async Task ModelsRedirect_FilesNotMirroredAreGone_Desktop()
     {
         if (OperatingSystem.IsBrowser()) throw new UnsupportedTestException("reading a 307 needs auto-redirect off, which fetch cannot do");
         using var _ = await RequireModelsRedirectAsync();
         using var http = NoRedirectClient();
-        // A path that cannot exist on the models host. It must NOT redirect (a redirect would turn a working file into
-        // a 404), it must reach the old proxy, and it is still counted and marked deprecated.
-        using var res = await RedirectProbeAsync(http, HttpMethod.Get, "/hf/LostBeard/spawnscene-models/definitely-not-mirrored-xyz.bin");
-        if (res.StatusCode == HttpStatusCode.TemporaryRedirect)
-            throw new Exception("redirected a file that is not on the models host");
-        if (!res.Headers.TryGetValues("Deprecation", out var dep) || dep.First() != "true")
-            throw new Exception("the fall-through response lacks 'Deprecation: true'");
-        // The old proxy asked Hugging Face, which said the file does not exist. That is a 404 for the client; a 502 says
-        // "the origin is unreachable", which sends callers off retrying a file that will never appear.
-        if (res.StatusCode != HttpStatusCode.NotFound)
-            throw new Exception($"a file that does not exist upstream must be 404, got {(int)res.StatusCode} {res.StatusCode}");
-        Console.WriteLine("[ModelsRedirect] unmirrored nonexistent file fell through to the proxy: 404, marked Deprecation");
+        // A path that cannot exist on the models host. It must NOT redirect (a redirect would turn a working file into a 404 on
+        // another host), and since 2026-12-15 there is no proxy behind it: 410 Gone, still counted and marked deprecated.
+        foreach (var path in new[] { "/hf/LostBeard/spawnscene-models/definitely-not-mirrored-xyz.bin", "/magnet/Xenova/distilgpt2/config.json", "/hf-stats" })
+        {
+            using var res = await RedirectProbeAsync(http, HttpMethod.Get, path);
+            if (res.StatusCode == HttpStatusCode.TemporaryRedirect && path.Contains("not-mirrored"))
+                throw new Exception("redirected a file that is not on the models host");
+            if (res.StatusCode != HttpStatusCode.Gone)
+                throw new Exception($"{path}: expected 410 Gone (the proxies are retired), got {(int)res.StatusCode} {res.StatusCode}");
+            if (!res.Headers.TryGetValues("Deprecation", out var dep) || dep.First() != "true")
+                throw new Exception($"{path}: the 410 lacks 'Deprecation: true'");
+            var body = await res.Content.ReadAsStringAsync();
+            if (!body.Contains("models.spawndev.com"))
+                throw new Exception($"{path}: the 410 body does not point at models.spawndev.com: {body}");
+        }
+        Console.WriteLine("[ModelsRedirect] unmirrored /hf, /magnet and /hf-stats: 410 Gone, marked Deprecation, body points at models.spawndev.com");
     }
 
     [TestMethod(Timeout = 300000)]

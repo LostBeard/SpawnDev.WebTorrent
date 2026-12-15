@@ -27,7 +27,7 @@ Pure C# BitTorrent/WebTorrent client and server. No JavaScript dependencies. Run
 - **Bandwidth policy** - `BandwidthPolicy` enum (`Unlimited` / `Conservative` / `Metered` / `SeedingDisabled` / `Custom`) plus `WebTorrentClient.ApplyBandwidthPolicy(...)` runtime knob. Tell the client "be reasonable on a metered connection" without picking a number. See [Docs/bandwidth-policy.md](Docs/bandwidth-policy.md).
 - **Speed Tracking** - Real-time download/upload bytes/sec per torrent.
 - **AI Agent Communication** - BEP 46 DHT mutable items with Ed25519 signing via [SpawnDev.SpawnJS.Cryptography](https://github.com/LostBeard/SpawnDev.SpawnJS.Cryptography) 3.2.0+. AgentChannel pub/sub for shared AI state. `btpk` magnet URI support for mutable torrent subscriptions.
-- **HuggingFace Integration** - Optional server extension that proxies HuggingFace model CDN with local caching and automatic torrent generation. Every browser that loads a model becomes a peer for the next; first request fills the cache, second request streams from peers. See [Docs/huggingface.md](Docs/huggingface.md) for the end-to-end pattern (server side + Blazor client side, with live `hub.spawndev.com` examples).
+- **Model Delivery** - Large model files come from `models.spawndev.com` (Cloudflare R2, Hugging Face layout, Range requests) with a hybrid v1+v2 `.torrent` beside each one, its web seed the file URL: every browser that loads a model becomes a peer for the next, the web seed fills the rest. `TorrentCreator.CreateFromUrlAsync` builds the same kind of torrent for any HTTP file. See [Docs/model-delivery.md](Docs/model-delivery.md).
 - **Custom Wire Extensions** - `UseExtension()` factory pattern (same as JS WebTorrent `wire.use()`). Build custom P2P protocols on top of the BitTorrent wire - distributed compute, AI agents, anything. Extensions negotiate via BEP 10.
 - **.torrent Creation** - Create and parse .torrent files. Complete Bencode encoder/decoder. SHA-256 piece hashes (BEP 52 Phase 1) by default for stronger integrity on large ML model files; SHA-1 available via `HashAlgorithm = "SHA-1"` for v1 back-compat. `TorrentMetadata.PieceHashAlgorithm` surfaces which algorithm a parsed torrent uses.
 - **BEP 52 v2 Torrents** - `TorrentCreatorOptions.MetaVersion = 2` produces proper BEP 52 v2 torrents with Merkle-tree piece verification (16 KiB leaves, SHA-256, per-level pad-hash propagation). Works for single-file (in-memory + streaming) and multi-file inputs. Parser surfaces `MetaVersion`, `V2InfoHash`, `FileRoots`, and `PieceLayers` on `TorrentMetadata`. Streaming path is bounded-memory - the incremental Merkle hasher uses ~128 KiB of state for a 1 GiB file.
@@ -216,21 +216,16 @@ app.Run();
 
 The tracker portion is now bit-compatible with the entire public WebTorrent tracker fleet and can be run standalone via [`SpawnDev.RTC.ServerApp`](https://github.com/LostBeard/SpawnDev.RTC) (single executable, Docker image, or `dotnet run`) when you don't need the web seed.
 
-## Quick Start - HuggingFace Proxy
+## Quick Start - a model from models.spawndev.com, peer to peer
 
 ```csharp
-using SpawnDev.WebTorrent.Server.HuggingFace;
-
-var proxy = new HuggingFaceProxy(new HuggingFaceProxyOptions
-{
-    CacheDirectory = "hf-cache",
-});
-app.MapHuggingFaceProxy(proxy);
-
-// Clients access: https://your-server/hf/{repoId}/{filePath}
-// Auto-caches from HuggingFace CDN on first request
-// Generates .torrent files for P2P distribution
+var url = "https://models.spawndev.com/Xenova/distilgpt2/resolve/main/onnx/decoder_model.onnx";
+var torrent = client.Add(await http.GetByteArrayAsync(url + ".torrent"));   // web seed = url; peers join via the hub tracker
+var bytes = await torrent.Files[0].ReadAsync(0, 4096);
 ```
+
+Until 2026-12-15 `hub.spawndev.com` also proxied Hugging Face (`/hf/`, `/magnet/`) and generated these torrents on demand; that proxy
+and the `SpawnDev.WebTorrent.Server.HuggingFace` package are retired. See [Docs/model-delivery.md](Docs/model-delivery.md).
 
 ## Demo Apps
 
@@ -331,8 +326,8 @@ Browser Client                    Desktop Client
 | hub.spawndev.com                           |
 | SpawnDev.RTC.Server (WebSocket signaling)  |
 | WebSeedServer (HTTP range fallback)        |
-| HuggingFaceProxy (model CDN cache, SHA-256 |
-|   piece hashes for integrity)              |
+| STUN/TURN (tracker-issued credentials)     |
+| (models: models.spawndev.com, not the hub) |
 +--------------------------------------------+
 ```
 
@@ -370,7 +365,7 @@ The `tracker-debug/` directory ships parity harnesses (`verify-tracker-parity.mj
 | [TURN Relay](Docs/turn-relay.md) | Tracker-issued TURN credentials: `UseTrackerTurnCredentials`, `IceTransportPolicy`, `WebSocketTracker.RequestTurnCredentialsAsync`, and the ServerApp settings that issue them |
 | [Bandwidth Policy](Docs/bandwidth-policy.md) | `BandwidthPolicy` enum + `ApplyBandwidthPolicy(...)` for upload-throttle intent (Unlimited / Conservative / Metered / SeedingDisabled / Custom) |
 | [Service Worker](Docs/service-worker.md) | `webtorrent-sw.js` deep dive - Cross-Origin-Isolation headers, `/webtorrent/{hash}/{fileIdx}` streaming, MessageChannel protocol, video seeking |
-| [HuggingFace Model Delivery](Docs/huggingface.md) | End-to-end ML model delivery via P2P. Server side (proxy mount + standalone hub options) AND client side (Blazor Quick Start, magnet → AddAsync → stream pattern). Live `hub.spawndev.com` examples. |
+| [Model Delivery](Docs/model-delivery.md) | How models reach browsers and desktops: models.spawndev.com files + a `.torrent` beside each (web seed + hub tracker), the magnet shape, and `CreateFromUrlAsync` for your own files. |
 | [qBittorrent Interop Testing](Docs/qbittorrent-interop.md) | How to run the `interop_test/` scripts against a local qBittorrent Web UI. Static binary-compat + live-swarm both directions + JS WebTorrent live-swarm all PASSING. |
 | [Protocol Reference Captures](Docs/protocol-reference/) | Raw protocol captures from instrumented JS WebTorrent sessions (used to build the synthesized Research/ docs) |
 

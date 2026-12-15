@@ -1,5 +1,23 @@
 # Changelog
 
+## 4.2.22 - a torrent made from a URL can download from it; the hub's model proxy is retired
+
+- Fix: **`TorrentCreator.CreateFromUrlAsync` gave a torrent a web seed that could serve nothing.** Without explicit `WebSeeds` it
+  added the file's PARENT DIRECTORY with no trailing slash; a BEP 19 client (ours, JS WebTorrent) appends the torrent name only
+  to an entry ending in `/`, so it fetched the directory URL as-is and got a 404. Now the exact file URL. `url-list` is outside the
+  info dict, so info-hashes are unchanged. Test `TorrentCreator_CreateFromUrl_DefaultWebSeedServesTheFile` (red-checked).
+- Models: `hub.spawndev.com` no longer proxies Hugging Face, Ollama or other sources (TJ, 2026-12-15). Models come from
+  `models.spawndev.com` (Cloudflare R2) with a hybrid `.torrent` beside each mirrored file, built with the same options the hub
+  used (identical info-hashes). The hub's old `/hf`, `/ollama`, `/src` paths answer a 307 to models.spawndev.com when the file is
+  mirrored there and 410 Gone otherwise; `/magnet`, `/torrent`, `/model`, `/hf-stats` are 410. The tracker, STUN and
+  tracker-issued TURN are unchanged. The `SpawnDev.WebTorrent.Server.HuggingFace` project is removed (its last package stays on
+  nuget.org); `ModelsRedirect` moved into the ServerApp. New `Docs/model-delivery.md` replaces `Docs/huggingface.md`.
+- Tests: the web-seed tests (zero-copy OPFS download, tail-seek, deselected reads, lazy hash, storage quota) build their torrent
+  from a models.spawndev.com file instead of the hub's `/magnet`; the `xs=` exact-source test serves its `.torrent` from loopback
+  (desktop). The 7 source-proxy tests are removed; `ModelsRedirect_FilesNotMirroredAreGone_Desktop` checks the 410.
+- `SpawnDev.WebTorrent.Demo.Shared` no longer references `SpawnDev.WebTorrent.Server` (only a doc comment used it); it put a
+  server DLL into the browser demo.
+
 ## 4.2.21 - the piece picker no longer slows a download down as it fills in
 
 - Fix (performance): **the rarest-first picker tried pieces it could not request.** Its filter let through pieces already

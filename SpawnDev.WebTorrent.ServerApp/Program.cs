@@ -3,7 +3,7 @@ using SIPSorcery.Net;
 using SpawnDev.RTC.Server;
 using SpawnDev.RTC.Server.Extensions;
 using SpawnDev.WebTorrent.Server;
-using SpawnDev.WebTorrent.Server.HuggingFace;
+using SpawnDev.WebTorrent.ServerApp;
 using System.Net;
 
 // Optional STUN/TURN + abuse-protection features (all disabled by default):
@@ -89,46 +89,6 @@ if (turnCredentialUrls.Length > 0)
 builder.Services.AddSingleton(new WebSeedServer(config.GetValue("WebSeed:Directory", "seed-data")!));
 builder.Services.AddSingleton(new ComputeRequestBoard());
 
-var hfOptions = new HuggingFaceProxyOptions
-{
-    CacheDirectories = config.GetSection("HuggingFace:CacheDirectories").Get<string[]>()
-        ?? new[] { config.GetValue("HuggingFace:CacheDirectory", "hf-cache")! },
-    TrackerUrls = config.GetSection("HuggingFace:TrackerUrls").Get<string[]>()
-        ?? new[] { "wss://hub.spawndev.com:44365/announce" },
-    MaxCacheSizeBytes = config.GetValue("HuggingFace:MaxCacheSizeBytes", 0L),
-    MinFreeDiskSpaceBytes = config.GetValue("HuggingFace:MinFreeDiskSpaceBytes", 2L * 1024 * 1024 * 1024),
-};
-builder.Services.AddSingleton(new HuggingFaceProxy(hfOptions));
-
-// Generic allowlisted source proxy: the same PartialFileCache core as the two proxies above, but pointed
-// at ANY host on a configured list. Every new source used to mean a new proxy class; this makes it a
-// config entry, and a CORS-less or awkwardly-packaged origin becomes a plain URL the browser can range-read
-// - which is all the lazy-hash streamer ever needed.
-// The allowlist is EMPTY unless configured. An open proxy would let anyone launder requests through the
-// hub and spend its bandwidth, so it is opt-in per host, by name.
-var sourceOptions = new SourceProxyOptions
-{
-    AllowedHosts = config.GetSection("SourceProxy:AllowedHosts").Get<string[]>() ?? Array.Empty<string>(),
-    CacheDirectory = config.GetValue("SourceProxy:CacheDirectory", "src-cache")!,
-    // ⚠️ Bound the cache, or it grows until the drive is full - and then the proxy does not degrade, it
-    // fails, taking the tracker and web seed on the same disk with it. Defaults live on the options type;
-    // these read whatever the deployment configured.
-    MaxCacheSizeBytes = config.GetValue("SourceProxy:MaxCacheSizeBytes", 0L),
-    MinFreeDiskSpaceBytes = config.GetValue("SourceProxy:MinFreeDiskSpaceBytes", 10L * 1024 * 1024 * 1024),
-};
-builder.Services.AddSingleton(new SourceProxy(sourceOptions, new HttpClient()));
-
-// Ollama model registry proxy (twin of the HF proxy): resolve {model}:{tag} layer → blob → cache → torrent.
-var ollamaOptions = new OllamaProxyOptions
-{
-    RegistryBaseUrl = config.GetValue("Ollama:RegistryBaseUrl", "https://registry.ollama.ai")!,
-    CacheDirectories = config.GetSection("Ollama:CacheDirectories").Get<string[]>()
-        ?? new[] { config.GetValue("Ollama:CacheDirectory", "ollama-cache")! },
-    TrackerUrls = config.GetSection("Ollama:TrackerUrls").Get<string[]>()
-        ?? new[] { "wss://hub.spawndev.com:44365/announce" },
-};
-builder.Services.AddSingleton(new OllamaProxy(ollamaOptions));
-
 // CORS for browser clients.
 // Web-seed piece fetches carry a Range header, which makes them "non-simple" cross-origin
 // requests — the browser issues a CORS preflight (OPTIONS) before EACH one. A large model is
@@ -159,10 +119,11 @@ app.UseCors();
 
 // The hub no longer serves models (2026-10-20, TJ): hub.spawndev.com runs on a LAN VM and cannot carry large files
 // under load. Models live on https://models.spawndev.com (Cloudflare R2, free egress, same path layout as
-// Hugging Face). The old /hf, /ollama, /src, /model, /torrent, /magnet endpoints stay up for clients already in the
-// wild: each hit is counted and logged ([Deprecated] ... in the journal, totals at /deprecated-stats), and a request
-// whose file really exists on models.spawndev.com is answered with a 307 to it. Anything not mirrored falls through
-// to the old proxy. Must sit AFTER UseCors so the 307 carries Access-Control-Allow-Origin.
+// Hugging Face), with a .torrent beside each mirrored file (models.spawndev.com tools/make_torrents.cs). The
+// Hugging Face, Ollama and source proxies were REMOVED on 2026-12-15 (TJ): their old paths (/hf, /ollama, /src,
+// /model, /torrent, /magnet) still answer a 307 to models.spawndev.com when the file is mirrored there, and 410 Gone
+// otherwise. Each hit is counted and logged ([Deprecated] ... in the journal, totals at /deprecated-stats).
+// Must sit AFTER UseCors so the 307 carries Access-Control-Allow-Origin.
 var modelsRedirect = new ModelsRedirect(
     new ModelsRedirectOptions
     {
@@ -201,8 +162,8 @@ app.MapGet("/", () => new
     {
         tracker = "/announce (WebSocket)",
         webSeed = "/seed/{infoHash}/{filePath}",
-        huggingFace = "/hf/{repoId}/{filePath}",
-        torrent = "/torrent/{repoId}/{filePath}",
+        models = "https://models.spawndev.com/{org}/{repo}/resolve/main/{file} (+ .torrent); old /hf, /ollama, /src paths redirect there or answer 410",
+        deprecatedStats = "/deprecated-stats",
         stats = "/stats",
         computeRequests = "/compute/requests",
         computeStats = "/compute/stats",
@@ -277,15 +238,6 @@ app.MapGet("/stats", () => new
     }),
 });
 
-var hfProxy = app.Services.GetRequiredService<HuggingFaceProxy>();
-app.MapHuggingFaceProxy(hfProxy);
-
-var ollamaProxy = app.Services.GetRequiredService<OllamaProxy>();
-app.MapOllamaProxy(ollamaProxy);
-
-var sourceProxy = app.Services.GetRequiredService<SourceProxy>();
-SourceProxy.Map(app, sourceProxy);
-
 // Compute request board — authenticated endpoints
 var computeBoard = app.Services.GetRequiredService<ComputeRequestBoard>();
 
@@ -317,11 +269,8 @@ app.MapDelete("/compute/request/{id}", (string id, string? fingerprint) =>
 Console.WriteLine("SpawnDev.WebTorrent.Server starting...");
 Console.WriteLine("  Tracker:      wss://localhost:5560/announce");
 Console.WriteLine("  Web Seed:     https://localhost:5560/seed/{infoHash}/{filePath}");
-Console.WriteLine("  HuggingFace:  https://localhost:5560/hf/{repoId}/{filePath}");
-Console.WriteLine("  Torrent Gen:  https://localhost:5560/torrent/{repoId}/{filePath}");
-Console.WriteLine("  Magnet URI:   https://localhost:5560/magnet/{repoId}/{filePath}");
 Console.WriteLine("  Stats:        https://localhost:5560/stats");
-Console.WriteLine("  HF Stats:     https://localhost:5560/hf-stats");
+Console.WriteLine("  Deprecated:   https://localhost:5560/deprecated-stats (old /hf, /ollama, /src: 307 to models.spawndev.com or 410)");
 Console.WriteLine("  Compute Board: https://localhost:5560/compute/requests");
 if (trackerOptions.AllowedOrigins is { Count: > 0 } allowList)
     Console.WriteLine($"  Origin allowlist: {string.Join(", ", allowList)}");

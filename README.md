@@ -286,10 +286,10 @@ can deliver them) from a desktop SpawnDev.WebTorrent client on our network, and 
 [public demo](https://lostbeard.github.io/SpawnDev.WebTorrent/) with `?magnet=...` in BrowserStack browsers. 32 MB, signalled by
 hub.spawndev.com, times from opening the page (2026-12-14):
 
-| Downloader | 4.2.18: first byte / done | 4.2.19: first byte / done | 4.2.20 (two runs): first byte / done |
-|---|---|---|---|
-| BrowserStack macOS, Chrome 159 | 20.2 s / 98.2 s | 10.7 s / 40.5 s | 8.9 s / 12.6 s; 9.2 s / 48.5 s |
-| BrowserStack Windows 11, Chrome 159 | 24.9 s / 64.2 s | 14.0 s / 48.8 s | 16.3 s / 22.1 s; 16.6 s / 57.3 s |
+| Downloader | 4.2.18: first byte / done | 4.2.19 | 4.2.20 (two runs) | 4.2.21 (two runs) |
+|---|---|---|---|---|
+| BrowserStack macOS, Chrome 159 | 20.2 s / 98.2 s | 10.7 s / 40.5 s | 8.9 s / 12.6 s; 9.2 s / 48.5 s | 8.3 s / 12.3 s; 8.2 s / 11.8 s |
+| BrowserStack Windows 11, Chrome 159 | 24.9 s / 64.2 s | 14.0 s / 48.8 s | 16.3 s / 22.1 s; 16.6 s / 57.3 s | 14.4 s / 21.3 s; 18.2 s / 25.9 s |
 
 Both finish with every piece SHA-verified. About a third of the bytes go between the two BrowserStack browsers, which cannot
 reach each other directly and connect through the hub's TURN relay (see
@@ -298,7 +298,10 @@ what found 4.2.19's fixes: a seeder that only unchoked new peers every 10 s, and
 4.2.20's came from measuring the same transfer on one machine: a desktop data channel's backpressure event was polled every 20 ms
 (SpawnDev.RTC 2.5.18 raises it natively), and a desktop peer lost the browser's handshake. 128 MB from a desktop seeder to a local
 Chrome went from 1.4 MB/s to 17.5-23.1 MB/s. Across the internet the best 4.2.20 run moved the bytes in 3.7 s (macOS) and 5.8 s
-(Windows) after the first one arrived; the other run stayed near 0.8 MB/s. Closing that gap between runs is the open work.
+(Windows) after the first one arrived; the other run stayed near 0.8 MB/s. That slow run was 4.2.21's fix: the 4-core Windows VM
+was not waiting on the network (the seeder's SCTP sender had a 22 ms round trip, a 181 KB congestion window and 14-50 KB in
+flight) but on the downloader's piece picker, which rescanned every piece it could not request, about pieces^2 work per pass, in
+interpreted WASM. The desktop seeder alone to the Windows VM, 64 MB: 2.5 MB/s on 4.2.20, 7.9 MB/s on 4.2.21.
 
 Thank you, BrowserStack.
 

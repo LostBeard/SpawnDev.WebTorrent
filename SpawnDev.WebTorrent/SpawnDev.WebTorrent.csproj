@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.20</Version>
-		<PackageReleaseNotes>v4.2.20: desktop to browser 6-8x faster (SpawnDev.RTC 2.5.18 native backpressure event); a desktop peer no longer loses a browser's handshake. Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.21</Version>
+		<PackageReleaseNotes>v4.2.21: the rarest-first picker no longer rescans pieces it cannot request (O(pieces^2) per pass): downloads stay fast as they fill in, most of all in interpreted WASM. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

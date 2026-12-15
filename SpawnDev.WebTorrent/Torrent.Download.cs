@@ -836,6 +836,10 @@ public partial class Torrent
         TrySelectWire(wire, maxOutstanding, true);
     }
 
+    /// <summary>How many rarest-piece scans the picker has run (each is O(pieces)). Tests bound it per piece.</summary>
+    internal long RarestScans => System.Threading.Interlocked.Read(ref _rarestScans);
+    private long _rarestScans;
+
     private bool TrySelectWire(Wire wire, int maxOutstanding, bool hotswap)
     {
         // Zero-copy web-seed concurrency is tracked in _zeroCopyInFlight, NOT wire.Requests (which stays
@@ -894,8 +898,18 @@ public partial class Torrent
 
                 while (tries < len)
                 {
+                    // Only pieces this wire could be asked for: not verified, and (without hotswap) with a block left to
+                    // reserve. Before 4.2.21 the filter let verified and fully-requested pieces through, RequestBlock refused
+                    // them one per iteration, and each iteration is a full GetRarestPiece scan: O(pieces^2) per pass, run after
+                    // every block. Late in a download, in interpreted WASM, that pass WAS the download speed (a 4-core
+                    // BrowserStack VM fell to 0.85 MB/s with the sender idle).
+                    System.Threading.Interlocked.Increment(ref _rarestScans);
+                    var bitfield = Bitfield;
+                    var pieces = Pieces;
                     int piece = _rarityMap.GetRarestPiece(idx =>
-                        idx >= start && idx <= end && !tried.Contains(idx) && wire.PeerHasPiece(idx));
+                        idx >= start && idx <= end && !(idx < bitfield.Length && bitfield[idx]) && !tried.Contains(idx)
+                        && (hotswap || _critical.ContainsKey(idx) || idx >= pieces.Length || pieces[idx].HasUnreservedBlock)
+                        && wire.PeerHasPiece(idx));
                     if (piece < 0) break;
 
                     while (RequestBlock(wire, piece, _critical.ContainsKey(piece) || hotswap) &&

@@ -1,5 +1,17 @@
 # Changelog
 
+## 4.2.21 - the piece picker no longer slows a download down as it fills in
+
+- Fix (performance): **the rarest-first picker tried pieces it could not request.** Its filter let through pieces already
+  verified and pieces with every block already requested; `RequestBlock` refused them one per iteration, and every iteration is
+  a full `GetRarestPiece` scan. So a request pass cost about one scan of the whole piece list per verified piece: O(pieces^2),
+  run after every block, growing as the download filled in. Found timing BrowserStack downloads from a desktop seeder: on a
+  4-core Windows VM the rate fell from 3.4 to 0.85 MB/s while the seeder's SCTP sender sat nearly idle (22 ms RTT, 181 KB
+  congestion window, 14-50 KB in flight), and a local Chrome under a 4x CPU throttle reproduced it (8.2 -> 1.6 MB/s), with most of
+  the profile in the .NET interpreter. The filter now skips verified pieces, and (outside hotswap and critical pieces) pieces
+  with no block left to reserve (`Piece.HasUnreservedBlock`). Test `Picker_RarestScansPerPiece_StayFlat_AsTheDownloadFillsIn`
+  (512 pieces over loopback TCP, at most 16 scans per piece; counted, not timed); red-checked against the old filter.
+
 ## 4.2.20 - desktop to browser 6-8x faster; a desktop peer no longer loses a browser's handshake
 
 Measured with a desktop seeder here and a headless Chrome downloading 128 MB on one machine (`Tools/BrowserStackWebTorrentProbe.cs`,

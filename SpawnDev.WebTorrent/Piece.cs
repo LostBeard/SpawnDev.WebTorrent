@@ -105,6 +105,15 @@ public class Piece
         }
     }
 
+    /// <summary>
+    /// True if <see cref="Reserve"/> would hand out a block now: the piece is not flushed and a cancelled or never-reserved block
+    /// remains. The picker uses it to skip pieces that are fully requested, instead of trying each one.
+    /// </summary>
+    public bool HasUnreservedBlock
+    {
+        get { lock (_gate) return !_flushed && ((_cancellations?.Count ?? 0) > 0 || _reservations < _chunks); }
+    }
+
     /// <summary>Cancel a block reservation (block will be re-requested).</summary>
     public void Cancel(int i)
     {

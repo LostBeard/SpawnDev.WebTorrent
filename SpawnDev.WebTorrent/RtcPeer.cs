@@ -342,8 +342,15 @@ public class RtcPeer : SimplePeer
         EmitData(data);
     }
 
+    private int _connectEmitted;
+
     private void ConnectAndFlush()
     {
+        // ONCE. Both callers fire for a responder in Chromium: its channel arrives already "open" (the deferred call) and still raises
+        // onopen afterwards. Connecting twice gave the torrent two wires on one channel and two handshake timers, of which only the
+        // newer was ever cancelled: the other destroyed the healthy connection 25 s later, both sides reconnected, and the cycle
+        // repeated for as long as the tab was open (4.2.24, found in a soak of the live demo).
+        if (Interlocked.Exchange(ref _connectEmitted, 1) != 0) return;
         EmitConnect();
         while (true)
         {

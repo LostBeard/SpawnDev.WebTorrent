@@ -114,4 +114,36 @@ public abstract partial class WebTorrentTestBase
         await Task.Delay(3000);
         if (!SeedHas(stayClient)) throw new Exception("the peer that stayed was dropped when another one left");
     }
+
+    /// <summary>
+    /// One connection gives one wire, and a healthy connection is left alone. In Chromium every incoming data channel connected twice:
+    /// two wires on one channel, and an orphaned handshake timer that destroyed it 25 s after a successful handshake, over and over.
+    /// </summary>
+    [TestMethod(Timeout = 150000, RetryCount = 1)]
+    public async Task Torrent_Connection_HasOneWire_AndOutlivesTheHandshakeTimeout()
+    {
+        const string hub = "wss://hub.spawndev.com:44365/announce";
+        var data = RandomNumberGenerator.GetBytes(40_000);
+        var options = new TorrentCreatorOptions { Trackers = new[] { hub } };
+        var (bytes, _) = TorrentCreator.CreateFromBytes("onewire.bin", data, options);
+        await using var seedClient = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false });
+        await using var leechClient = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false });
+        var seed = await seedClient.SeedAsync("onewire.bin", data, options);
+        var leech = leechClient.Add(bytes);
+        var until = DateTime.UtcNow.AddSeconds(45);
+        while (!(leech.Done && seed.PeerCount > 0 && leech.PeerCount > 0) && DateTime.UtcNow < until) await Task.Delay(50);
+        if (!leech.Done) throw new Exception("fixture: the download did not finish in 45 s");
+        await Task.Delay(3000);   // connections made in parallel at the start settle
+
+        foreach (var (who, t) in new[] { ("seed", seed), ("leech", leech) })
+        {
+            var wires = t.GetWires();
+            var transports = wires.Select(w => w.SimplePeer).Where(p => p != null).Distinct().Count();
+            if (wires.Length != transports) throw new Exception($"{who}: {wires.Length} wires on {transports} connections: a connection was set up more than once");
+        }
+        var before = new[] { seed.GetWires(), leech.GetWires() };
+        await Task.Delay(Peer.HandshakeTimeoutMs + 7_000);
+        var dead = before.SelectMany(x => x).Count(w => w.Destroyed);
+        if (dead > 0) throw new Exception($"{dead} of {before.Sum(x => x.Length)} healthy wires were destroyed within {Peer.HandshakeTimeoutMs / 1000 + 7} s (recent drops: {string.Join(", ", Peer.RecentDrops.TakeLast(8))})");
+    }
 }

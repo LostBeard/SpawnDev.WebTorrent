@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.2.24 - browsers stop dropping and remaking healthy connections
+
+- Fix: **in Chromium every incoming data channel connected twice.** It arrives already `open` (handled by a deferred connect) and
+  raises `onopen` afterwards. The torrent then had two wires on one channel and two 25 s handshake timers, of which only the newer
+  was cancelled: the other destroyed the connection 25 s after a successful handshake, both sides reconnected, and so on for as
+  long as the page was open. This was the main engine behind the climbing peer count 4.2.23 set out to fix; 4.2.23's distinct-peer
+  count hid it. `RtcPeer` connects once, `Torrent.AddPeer` runs its wire-up once, and starting a handshake timer cancels the last.
+  Test `Torrent_Connection_HasOneWire_AndOutlivesTheHandshakeTimeout` (red on 4.2.23 in the browser: 2 wires on 1 connection).
+- MEASURED, three Chrome browsers and a desktop seeder, all finished, seven minutes: connections per browser 5 -> 16 on 4.2.23,
+  unchanged throughout (8 to 9) on 4.2.24. A closed browser leaves the others' lists in under 20 s (was over 35 s).
+
 ## 4.2.23 - the peer count is right: no pile-up, no ghosts
 
 - Fix: **the peer count climbed for as long as a torrent stayed open.** Every periodic announce carries fresh WebRTC offers; the

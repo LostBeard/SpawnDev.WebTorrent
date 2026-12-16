@@ -1347,8 +1347,11 @@ public partial class Torrent : IAsyncDisposable
         // otherwise miss the already-fired OnConnect and the BitTorrent
         // handshake would never start. Same story for any other SimplePeer
         // variant that transitions to Connected synchronously before AddPeer.
+        int connectedOnce = 0;
         Action runOnConnected = () =>
         {
+            // The event and the inline call below can both run when a peer connects in between; a transport may also raise it twice.
+            if (System.Threading.Interlocked.Exchange(ref connectedOnce, 1) != 0) return;
             peer.OnConnected();
             if (peer.WireInstance != null)
             {

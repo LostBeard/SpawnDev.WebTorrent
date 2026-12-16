@@ -260,6 +260,7 @@ public class Peer
 
     public void StartHandshakeTimeout()
     {
+        CancelHandshakeTimeout();   // a replaced timer can never be cancelled again, and would destroy the peer when it fires
         _handshakeTimeoutCts = new CancellationTokenSource();
         var ct = _handshakeTimeoutCts.Token;
         _ = Task.Run(async () =>

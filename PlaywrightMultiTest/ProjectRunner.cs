@@ -365,6 +365,9 @@ namespace PlaywrightMultiTest
                     catch (Exception ex)
                     {
                         LogStatus($"Error initializing {project.Name}: {ex.Message}");
+                        // The whole browser lane is missing: that must FAIL the run. It used to be logged only, the "Build" test stayed
+                        // green and the run reported Passed with no browser test in it (Seven, 2026-12-15: a page that crashed at boot).
+                        buildTest.SetError($"{project.Name} published, but its browser lane did not start, so NO browser test ran: {ex.Message}");
                     }
                 }
                 else if (project.AppProjectType == ProjectType.Exe)

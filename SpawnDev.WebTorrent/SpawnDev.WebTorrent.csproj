@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.22</Version>
-		<PackageReleaseNotes>v4.2.22: TorrentCreator.CreateFromUrlAsync's default web seed is the exact file URL (was the parent directory, which clients fetch as a 404). Models come from models.spawndev.com with a .torrent beside each file; the hub's Hugging Face proxy is retired. Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.23</Version>
+		<PackageReleaseNotes>v4.2.23: periodic tracker announces no longer pile up duplicate connections to peers already connected; PeerCount/NumPeers count distinct peers; Torrent.GetTrackerConnectionState. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

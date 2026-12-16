@@ -354,7 +354,7 @@ public partial class Torrent : IAsyncDisposable
 
     // Peers
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Peer> _peers = new();
-    public int NumPeers => Wires.Count;
+    public int NumPeers => PeerCount;
 
     // Stats
     public long Received { get; set; }
@@ -385,14 +385,47 @@ public partial class Torrent : IAsyncDisposable
     /// <summary>InfoHash as hex string (already stored as hex in _Alt).</summary>
     public string InfoHashHex => InfoHash ?? "";
 
-    /// <summary>Number of connected peers (wire protocol connections).</summary>
-    public int PeerCount => Wires.Count;
+    /// <summary>Number of connected peers: distinct remote peers, however many wires each holds (<see cref="Wires"/> has them all).</summary>
+    public int PeerCount
+    {
+        get
+        {
+            // Distinct peers, not connections: two peers that offer to each other at the same moment can hold parallel wires.
+            // A wire with no handshake yet has no peer id and counts as one.
+            var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            int unidentified = 0;
+            foreach (var w in GetWires())
+                if (string.IsNullOrEmpty(w.PeerId)) unidentified++;
+                else ids.Add(w.PeerId);
+            return ids.Count + unidentified;
+        }
+    }
+
+    /// <summary>True when a live, handshaken wire to the peer with this id (hex) exists.</summary>
+    public bool IsConnectedToPeer(string peerId)
+        => GetWires().Any(w => !w.Destroyed && string.Equals(w.PeerId, peerId, StringComparison.OrdinalIgnoreCase)
+            && w.SimplePeer?.IsTransportDead != true);
 
     /// <summary>Number of connected web seeds.</summary>
     public int WebSeedCount => _webConns.Count;
 
     /// <summary>Per-tracker swarm stats (seeders/leechers) from announce responses.</summary>
     public Dictionary<string, TrackerUpdate> TrackerStats { get; } = new();
+
+    /// <summary>
+    /// Whether the WebSocket tracker at <paramref name="announceUrl"/> can be reached right now. Without it a tracker that cannot be
+    /// reached at all (a proxy that strips WebSocket upgrades, a firewall, a dead host) looks the same as one that has not
+    /// answered yet: no entry in <see cref="TrackerStats"/>. <see cref="TrackerConnectionState.Unknown"/> for HTTP and UDP trackers
+    /// (they hold no connection) and before discovery starts.
+    /// </summary>
+    public TrackerConnectionState GetTrackerConnectionState(string announceUrl)
+    {
+        var tracker = _discovery?.WebSocketTrackers.ToArray().FirstOrDefault(t =>
+            string.Equals(t.AnnounceUrl.TrimEnd('/'), announceUrl.TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
+        if (tracker == null) return TrackerConnectionState.Unknown;
+        if (tracker.Connected) return TrackerConnectionState.Connected;
+        return tracker.Reconnecting || tracker.Retries > 0 ? TrackerConnectionState.Unreachable : TrackerConnectionState.Connecting;
+    }
 
     /// <summary>Upload/download ratio.</summary>
     public double Ratio => Downloaded > 0 ? (double)UploadedTotal / Downloaded : 0;
@@ -523,6 +556,9 @@ public partial class Torrent : IAsyncDisposable
 
     // Discovery
     private Discovery? _discovery;
+
+    /// <summary>One announce round with fresh offers to every tracker, what the periodic timer does. For tests.</summary>
+    internal Task AnnounceNowAsync() => _discovery?.AnnounceAsync(CurrentAnnounceOptions()) ?? Task.CompletedTask;
 
     // Store
     internal IChunkStore? _store;
@@ -1205,6 +1241,7 @@ public partial class Torrent : IAsyncDisposable
             requestTurnCredentials: _client.UseTrackerTurnCredentials,
             currentStats: CurrentAnnounceOptions
         );
+        _discovery.IsConnectedToPeer = IsConnectedToPeer;
         _client.RegisterTurnTrackers(_discovery.WebSocketTrackers);
 
         _discovery.OnWebRtcPeer += AddPeer;
@@ -1426,6 +1463,9 @@ public partial class Torrent : IAsyncDisposable
                         }
 
                         // ALWAYS keep both wires alive when a duplicate handshake is observed.
+                        // ⚠️ 2026-12-15: the cascade described here does NOT exist (measured in plain JavaScript, see Peer.Destroy).
+                        // Keeping both is still safe and bounded: since 4.2.23 a connected peer's later offers are held, so only
+                        // connections made in parallel at the start can be duplicates. The history below is kept as a record.
                         //
                         // Rationale (2026-05-03, after the RenderMandelbrot bug repro on Chrome
                         // Stable + Canary): proactively calling Destroy() on the "loser" peer
@@ -2544,6 +2584,19 @@ internal static class MimeTypes
         var ext = System.IO.Path.GetExtension(fileName);
         return _types.TryGetValue(ext, out var type) ? type : "application/octet-stream";
     }
+}
+
+/// <summary>State of a WebSocket tracker's connection, from <see cref="Torrent.GetTrackerConnectionState"/>.</summary>
+public enum TrackerConnectionState
+{
+    /// <summary>Not a WebSocket tracker, or discovery has not started.</summary>
+    Unknown,
+    /// <summary>The first connection attempt is still in progress.</summary>
+    Connecting,
+    /// <summary>The socket is open.</summary>
+    Connected,
+    /// <summary>The last attempt failed or the socket dropped; it is retried with a growing delay.</summary>
+    Unreachable,
 }
 
 /// <summary>Parsed torrent metadata.</summary>

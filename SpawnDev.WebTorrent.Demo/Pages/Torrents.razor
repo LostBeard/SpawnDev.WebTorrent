@@ -296,11 +296,26 @@
                                             <tr>
                                                 <td class="qb-mono" style="word-break:break-all;">@url</td>
                                                 <td>@GetTrackerType(url)</td>
-                                                <td class="qb-mono">@(stats != null ? $"{stats.Complete}s / {stats.Incomplete}p" : "---")</td>
+                                                @switch (sel.GetTrackerConnectionState(url))
+                                                {
+                                                    case TrackerConnectionState.Unreachable:
+                                                        <td class="qb-mono qb-log-err" title="The WebSocket connection to this tracker failed; retrying. A proxy or firewall that blocks WebSockets causes this.">unreachable</td>
+                                                        break;
+                                                    case TrackerConnectionState.Connecting:
+                                                        <td class="qb-mono">connecting</td>
+                                                        break;
+                                                    default:
+                                                        <td class="qb-mono">@(stats != null ? $"{stats.Complete}s / {stats.Incomplete}p" : "---")</td>
+                                                        break;
+                                                }
                                             </tr>
                                         }
                                     </tbody>
                                 </table>
+                                @if (sel.AnnounceUrls.Length > 0 && sel.AnnounceUrls.All(u => sel.GetTrackerConnectionState(u) == TrackerConnectionState.Unreachable))
+                                {
+                                    <div class="qb-log-err" style="padding:8px 16px;">No tracker can be reached, so no peers can be found. This network may block WebSockets.</div>
+                                }
                             }
                         }
                         else if (_activeTab == "Peers")

@@ -50,9 +50,13 @@ var config = builder.Configuration;
 // SpawnDev.RTC.Server.TrackerSignalingServer in 3.1.0 - same wire protocol,
 // generic room signaling, WebTorrent-compatible. The server instance is wired
 // after `app.Build()` via `app.UseRtcSignaling(...)`.
+var announceInterval = config.GetValue("Tracker:AnnounceInterval", 120);
 var trackerOptions = new TrackerServerOptions
 {
-    AnnounceIntervalSeconds = config.GetValue("Tracker:AnnounceInterval", 120),
+    AnnounceIntervalSeconds = announceInterval,
+    // Must exceed the interval: eviction aborts the peer's socket. SpawnDev.RTC.Server's default was a fixed 60 s up to 2.5.18, so
+    // this hub cut off every peer that was between two announces whenever anyone else announced (found 2026-12-15).
+    PeerTimeoutSeconds = Math.Max(config.GetValue("Tracker:PeerTimeout", 2 * announceInterval), announceInterval + 30),
     MaxPeersPerAnnounce = config.GetValue("Tracker:MaxPeersPerAnnounce", 50),
 };
 

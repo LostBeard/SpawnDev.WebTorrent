@@ -1,5 +1,33 @@
 # Changelog
 
+## 4.2.23 - the peer count is right: no pile-up, no ghosts
+
+- Fix: **the peer count climbed for as long as a torrent stayed open.** Every periodic announce carries fresh WebRTC offers; the
+  tracker handed them to peers already connected, they answered, and `Torrent.OnHandshake` keeps duplicates. Three browsers
+  holding one finished torrent counted 13-17 peers each and rising (TJ, live demo, 2026-12-15), up to `MaxConns`. A WebSocket
+  tracker now holds an offer or answer from a peer the torrent has a live, handshaken wire to
+  (`WebSocketTracker.Subscribe(..., isConnectedToPeer)`, `Discovery.IsConnectedToPeer`, `Torrent.IsConnectedToPeer`): it is used
+  the moment that wire dies, and expires unused otherwise. Nothing established is closed. Held rather than dropped because a peer
+  that removes a torrent and adds it again offers while our side still has its old wire: dropping that offer stalled the rejoin
+  until the next announce (test `Torrent_PeerThatLeavesAndRejoins_ReconnectsPromptly`). Test `Torrent_RepeatedAnnounces_DoNotPileUpConnectionsToTheSamePeer` (live hub, browser and desktop);
+  red-checked: 2 -> 14 and 4 -> 15 wires in four announce rounds without the fix.
+- Fix: **a peer that removed a torrent stayed on everyone else's list as a ghost.** `Peer.Destroy` dropped its records but left the
+  RTCPeerConnection open, on the belief that closing one aborts its siblings to the same remote in Chromium and that an abandoned
+  one expires in about 30 s. Both are false: in plain JavaScript (Chrome 159) closing one of three connections left the other two
+  passing messages, and an abandoned one was still connected after 50 s. Dropped peers now close their transport, so the remote
+  sees them go at once. Test `Torrent_PeerThatLeaves_DisappearsFromTheOtherSide` (red-checked).
+- Change: `Torrent.PeerCount` and `NumPeers` count distinct peers, not wires. Two peers that offer to each other at the same
+  moment can still hold parallel wires; `Wires` has them all.
+- Fix (hub.spawndev.com, deployed 2026-12-16): the tracker asks for an announce every 120 s but dropped any peer quiet for 60 s,
+  cutting its socket, as soon as anyone else announced. A seeder shared for over a minute could not be found by the next
+  downloader. The limit is now twice the interval.
+- On SpawnDev.RTC / RTC.Server 2.5.19: that limit is the library default too, and a dropped tracker socket reconnects after 1-5 s
+  (was 20 s to 5.5 min).
+- New: `Torrent.GetTrackerConnectionState(url)` (`Connecting`, `Connected`, `Unreachable`, `Unknown`). The demo's tracker list says
+  "connecting" or "unreachable" instead of "---", and says so when no tracker can be reached (a proxy that blocks WebSockets).
+- PlaywrightMultiTest: a browser lane that does not start now FAILS the run. It was logged and the run reported Passed with no
+  browser test in it.
+
 ## 4.2.22 - a torrent made from a URL can download from it; the hub's model proxy is retired
 
 - Fix: **`TorrentCreator.CreateFromUrlAsync` gave a torrent a web seed that could serve nothing.** Without explicit `WebSeeds` it

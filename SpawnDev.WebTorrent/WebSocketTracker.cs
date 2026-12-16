@@ -178,10 +178,17 @@ public class WebSocketTracker : IAsyncDisposable
     // ========================
     /// <summary>Subscribe to events for a specific info_hash on this shared tracker connection.</summary>
     public void Subscribe(byte[] infoHash, Action<SimplePeer> onPeer, Func<bool, SimplePeer>? peerFactory = null, Action<TrackerUpdate>? onUpdate = null, Action<string>? onWarning = null)
+        => Subscribe(infoHash, onPeer, peerFactory, onUpdate, onWarning, isConnectedToPeer: null);
+
+    /// <summary>Subscribe to events for a specific info_hash on this shared tracker connection.</summary>
+    /// <param name="isConnectedToPeer">Given a peer id (lowercase hex), true when the subscriber already has a live connection to
+    /// that peer: its offers and answers are then held, and used only if that connection dies, so periodic announces do not pile up
+    /// duplicate connections.</param>
+    public void Subscribe(byte[] infoHash, Action<SimplePeer> onPeer, Func<bool, SimplePeer>? peerFactory, Action<TrackerUpdate>? onUpdate, Action<string>? onWarning, Func<string, bool>? isConnectedToPeer)
     {
         var room = RoomKey.FromBytes(infoHash);
         var wire = room.ToWireString();
-        var handler = new SimplePeerRoomHandler(peerFactory ?? _defaultFactory, onPeer, onUpdate, onWarning, OnWarning);
+        var handler = new SimplePeerRoomHandler(peerFactory ?? _defaultFactory, onPeer, onUpdate, onWarning, OnWarning, isConnectedToPeer);
         _handlers[wire] = handler;
         _signal.Subscribe(room, handler);
     }
@@ -252,6 +259,9 @@ public class WebSocketTracker : IAsyncDisposable
     // ========================
     private sealed class SimplePeerRoomHandler : ISignalingRoomHandler
     {
+        // ⚠️ 2026-12-15: the cascade described here does NOT exist (measured in plain JavaScript, see Peer.Destroy).
+        // The history below is kept as a record; the 4.2.23 note at its end is the current behavior.
+        //
         // Pre-rc.2 baseline restored in 3.2.4-rc.6. The rc.2-rc.5 offer-relay dedup
         // experiment ("first-claim wins, tiebreaker only on conflict, dispose the
         // loser at the signaling layer") had a fatal interaction with Chromium:
@@ -275,6 +285,15 @@ public class WebSocketTracker : IAsyncDisposable
         // The rc.2-rc.5 experiment is documented in
         // `Docs/protocol-reference/08-offer-pairing-and-dedup.md` for archaeology;
         // the registry-based dedup approach is intentionally NOT in this file.
+        //
+        // 4.2.23: what IS here is a refusal BEFORE a connection exists. Every periodic announce carries fresh offers, the
+        // tracker hands them to peers we are already connected to, they answered, and "keep both" kept them all: three
+        // browsers on two trackers counted 13-17 peers each and climbed toward MaxConns for as long as the tabs stayed
+        // open (TJ, 2026-12-15). An offer or answer from a peer with a live, handshaken wire is now HELD: it is used the
+        // moment that wire dies, and expires unused if the wire stays up. Held, not dropped: a peer that removes a torrent
+        // and adds it again offers while our side still holds its old wire, and its next offer is a whole announce interval
+        // away (dropping stalled a rejoin for 50 s and more). Nothing established is closed.
+        private readonly Func<string, bool>? _isConnectedToPeer;
         private readonly Func<bool, SimplePeer> _factory;
         private readonly Action<SimplePeer> _onPeer;
         private readonly Action<TrackerUpdate>? _onUpdate;
@@ -286,8 +305,9 @@ public class WebSocketTracker : IAsyncDisposable
         // timer callbacks race to remove them.
         private readonly ConcurrentDictionary<string, (SimplePeer peer, Timer? timer)> _pendingOffers = new();
 
-        public SimplePeerRoomHandler(Func<bool, SimplePeer> factory, Action<SimplePeer> onPeer, Action<TrackerUpdate>? onUpdate, Action<string>? onWarning, Action<string>? trackerOnWarning)
+        public SimplePeerRoomHandler(Func<bool, SimplePeer> factory, Action<SimplePeer> onPeer, Action<TrackerUpdate>? onUpdate, Action<string>? onWarning, Action<string>? trackerOnWarning, Func<string, bool>? isConnectedToPeer = null)
         {
+            _isConnectedToPeer = isConnectedToPeer;
             _factory = factory;
             _onPeer = onPeer;
             _onUpdate = onUpdate;
@@ -299,6 +319,7 @@ public class WebSocketTracker : IAsyncDisposable
 
         public void DisposePending()
         {
+            _closed = true;
             foreach (var (_, entry) in _pendingOffers)
             {
                 entry.timer?.Dispose();
@@ -370,8 +391,44 @@ public class WebSocketTracker : IAsyncDisposable
             }
         }
 
+        private bool AlreadyConnectedTo(byte[] remotePeerId)
+            => _isConnectedToPeer != null && _isConnectedToPeer(Convert.ToHexString(remotePeerId).ToLowerInvariant());
+
+        // Newest held offer / answer per remote peer (hex id): a newer one replaces the older.
+        private readonly ConcurrentDictionary<string, object> _heldOffers = new();
+        private readonly ConcurrentDictionary<string, object> _heldAnswers = new();
+        private volatile bool _closed;
+
+        /// <summary>
+        /// True as soon as there is no live connection to the peer (at once, normally). False when the connection stayed up for
+        /// the rest of the signal's useful life, a newer signal from the same peer replaced this one, or the torrent unsubscribed.
+        /// </summary>
+        private async Task<bool> WaitUntilNotConnectedAsync(byte[] remotePeerId, ConcurrentDictionary<string, object> held, Func<bool> stillUseful)
+        {
+            if (!AlreadyConnectedTo(remotePeerId)) return true;
+            var id = Convert.ToHexString(remotePeerId).ToLowerInvariant();
+            var ticket = new object();
+            held[id] = ticket;
+            var started = Environment.TickCount64;
+            try
+            {
+                // 10 s less than the offer lives on the remote side, so an answer sent at the end still finds it.
+                while (Environment.TickCount64 - started < OfferTimeout - 10_000)
+                {
+                    await Task.Delay(200).ConfigureAwait(false);
+                    if (_closed || !stillUseful() || !held.TryGetValue(id, out var latest) || !ReferenceEquals(latest, ticket)) return false;
+                    if (!AlreadyConnectedTo(remotePeerId)) return true;
+                }
+                return false;
+            }
+            finally { held.TryRemove(new KeyValuePair<string, object>(id, ticket)); }
+        }
+
         public async Task<string?> HandleOfferAsync(byte[] remotePeerId, byte[] offerId, string offerSdp, CancellationToken ct)
         {
+            // Held past its useful life = no answer: the remote's offer expires on its OfferTimeout, like any offer nobody took.
+            if (!await WaitUntilNotConnectedAsync(remotePeerId, _heldOffers, () => true).ConfigureAwait(false)) return null;
+
             SimplePeer? peer = null;
             try
             {
@@ -428,11 +485,14 @@ public class WebSocketTracker : IAsyncDisposable
             }
         }
 
-        public Task HandleAnswerAsync(byte[] remotePeerId, byte[] offerId, string answerSdp, CancellationToken ct)
+        public async Task HandleAnswerAsync(byte[] remotePeerId, byte[] offerId, string answerSdp, CancellationToken ct)
         {
             var offerIdHex = Convert.ToHexString(offerId).ToLowerInvariant();
+            // While held, the offer stays in _pendingOffers: its OfferTimeout timer disposes it, as for every unanswered offer.
+            if (!await WaitUntilNotConnectedAsync(remotePeerId, _heldAnswers, () => _pendingOffers.ContainsKey(offerIdHex)).ConfigureAwait(false)) return;
+
             if (!_pendingOffers.TryRemove(offerIdHex, out var entry))
-                return Task.CompletedTask;
+                return;
 
             entry.timer?.Dispose();
 
@@ -443,7 +503,6 @@ public class WebSocketTracker : IAsyncDisposable
             // class-level comment for the rationale.
             _onPeer(entry.peer);
             _ = entry.peer.Signal(new SignalData { Type = "answer", Sdp = answerSdp });
-            return Task.CompletedTask;
         }
     }
 }

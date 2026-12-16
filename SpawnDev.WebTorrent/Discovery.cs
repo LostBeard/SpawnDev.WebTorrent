@@ -78,6 +78,10 @@ public class Discovery : IAsyncDisposable
     public event Action<string>? OnTcpPeer;  // "ip:port"
     public event Action? OnTrackerAnnounce;
     public event Action<string>? OnWarning;
+
+    /// <summary>Given a peer id (lowercase hex), true when there is already a live connection to that peer: WebSocket trackers then
+    /// hold its offers and answers, and use them only if that connection dies. Set by <see cref="Torrent"/>.</summary>
+    public Func<string, bool>? IsConnectedToPeer { get; set; }
     public event Action<TrackerUpdate>? OnTrackerUpdate;
 
     // ========================
@@ -116,7 +120,8 @@ public class Discovery : IAsyncDisposable
                     onPeer: (peer) => OnWebRtcPeer?.Invoke(peer),
                     peerFactory: createPeerFunc,
                     onUpdate: (update) => OnTrackerUpdate?.Invoke(update),
-                    onWarning: (msg) => OnWarning?.Invoke(msg));
+                    onWarning: (msg) => OnWarning?.Invoke(msg),
+                    isConnectedToPeer: id => IsConnectedToPeer?.Invoke(id) ?? false);
                 Action announceHandler = () =>
                 {
                     if (Destroyed) return;

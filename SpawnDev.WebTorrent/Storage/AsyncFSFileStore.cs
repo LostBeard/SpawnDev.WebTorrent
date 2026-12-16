@@ -124,16 +124,52 @@ public sealed class AsyncFSFileStore : IJSChunkStore
     }
 
     /// <summary>Where a content file lives, relative to the filesystem root.</summary>
-    private string PathOf(TorrentFileInfo f)
+    private string PathOf(TorrentFileInfo f) => _storedPaths.TryGetValue(f, out var stored) ? stored : ContentPath(f, 0);
+
+    /// <summary>Files found on disk under the path older versions stored them at (see <see cref="LocateFilesAsync"/>).</summary>
+    private readonly Dictionary<TorrentFileInfo, string> _storedPaths = new();
+
+    /// <param name="skip">Leading path segments to leave out.</param>
+    private string ContentPath(TorrentFileInfo f, int skip)
     {
         // ⚠️ The torrent's own path, sanitised only enough to be safe. A torrent path is attacker-supplied:
         // "../" segments would escape the store, and an absolute path would leave it entirely.
         var raw = (f.Path ?? f.Name ?? "").Replace('\\', '/');
         var parts = raw.Split('/', StringSplitOptions.RemoveEmptyEntries)
                        .Where(p => p != "." && p != "..")
+                       .Skip(skip)
                        .ToArray();
         if (parts.Length == 0) parts = new[] { "file" };
         return $"{_basePath}/files/{string.Join('/', parts)}";
+    }
+
+    /// <summary>
+    /// Checks that every content file the bitfield relies on is there, and clears the pieces of one that is not.
+    /// </summary>
+    /// <remarks>
+    /// Before 4.2.25 a multi-file torrent seeded here stored its files as "a.mp4" and looked for "Name/a.mp4" after a reload. Such a file is
+    /// used where it is. The bitfield alone said 100% while every read failed, so peers connected to a seeder that never sent anything.
+    /// </remarks>
+    private async Task LocateFilesAsync(bool[] bits)
+    {
+        if (ChunkLength <= 0) return;
+        foreach (var f in _files)
+        {
+            if (f.Length <= 0 || _storedPaths.ContainsKey(f)) continue;
+            int first = (int)(f.Offset / ChunkLength);
+            int last = (int)Math.Min((f.Offset + f.Length - 1) / ChunkLength, bits.Length - 1);
+            bool claimed = false;
+            for (int i = first; i <= last && !claimed; i++) claimed = bits[i];
+            if (!claimed) continue;
+
+            var path = ContentPath(f, 0);
+            if (await _fs.FileExists(path).ConfigureAwait(false)) continue;
+            var older = ContentPath(f, 1);
+            if (older != path && await _fs.FileExists(older).ConfigureAwait(false)) { _storedPaths[f] = older; continue; }
+
+            Console.WriteLine($"[AsyncFSFileStore] {path} is missing, so its pieces ({first} to {last}) are fetched again.");
+            for (int i = first; i <= last; i++) bits[i] = false;
+        }
     }
 
     private async Task EnsureInitializedAsync()
@@ -696,6 +732,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         foreach (var path in _blobCache.Keys.ToList()) DropBlob(path);
         try { if (await _fs.DirectoryExists(_basePath).ConfigureAwait(false)) await _fs.Remove(_basePath, recursive: true).ConfigureAwait(false); }
         catch { }
+        _storedPaths.Clear();
         _bitfield = new bool[_pieceCount];
         _bitfieldDirty = false;
         _initialized = false;
@@ -719,12 +756,15 @@ public sealed class AsyncFSFileStore : IJSChunkStore
             if (!await _fs.FileExists(BitfieldPath).ConfigureAwait(false)) return _bitfield;
             var packed = await _fs.ReadBytes(BitfieldPath).ConfigureAwait(false);
             if (packed == null) return _bitfield;
+            var bits = new bool[_pieceCount];
             for (int i = 0; i < _pieceCount; i++)
             {
                 int b = i >> 3;
                 if (b >= packed.Length) break;
-                _bitfield[i] = (packed[b] & (1 << (7 - (i & 7)))) != 0;
+                bits[i] = (packed[b] & (1 << (7 - (i & 7)))) != 0;
             }
+            await LocateFilesAsync(bits).ConfigureAwait(false);
+            _bitfield = bits;
         }
         catch (Exception ex)
         {

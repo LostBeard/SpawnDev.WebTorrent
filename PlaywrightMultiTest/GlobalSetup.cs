@@ -71,11 +71,27 @@ namespace PlaywrightMultiTest
                 return;
             }
 
+            // A ServerApp left behind by a run that was killed answers on the same port. It served every WebTorrent gate from 12-14 to 12-16
+            // 2026 in place of the code under test, and locked the build output, with nothing failing.
+            using var http = new HttpClient();
+            bool answered = false;
+            try { using var r = await http.GetAsync("http://localhost:5561"); answered = true; }
+            catch (HttpRequestException) { }
+            if (answered)
+                throw new Exception("Something already answers on http://localhost:5561 (a ServerApp left over from another run?). Stop it first: the tests would run against it, not this build.");
+
+            // Built first, so a build error fails the run and the wait below covers only the start.
+            using (var build = Process.Start(new ProcessStartInfo("dotnet", "build -v q -nologo") { WorkingDirectory = serverAppDir, UseShellExecute = false, CreateNoWindow = true })!)
+            {
+                await build.WaitForExitAsync();
+                if (build.ExitCode != 0) throw new Exception($"ServerApp does not build (exit code {build.ExitCode}).");
+            }
+
             Console.Error.WriteLine($"[GlobalSetup] Starting ServerApp from: {serverAppDir}");
 
             _serverProcess = new Process
             {
-                StartInfo = new ProcessStartInfo("dotnet", "run")
+                StartInfo = new ProcessStartInfo("dotnet", "run --no-build")
                 {
                     WorkingDirectory = serverAppDir,
                     UseShellExecute = false,
@@ -100,14 +116,10 @@ namespace PlaywrightMultiTest
             _serverProcess.BeginErrorReadLine();
 
             // Wait for the server to be ready (check HTTP port)
-            using var http = new HttpClient(new HttpClientHandler
-            {
-                ServerCertificateCustomValidationCallback = (_, _, _, _) => true
-            });
-
             for (int i = 0; i < 30; i++) // up to 30 seconds
             {
                 await Task.Delay(1000);
+                if (_serverProcess.HasExited) throw new Exception($"ServerApp exited with code {_serverProcess.ExitCode} while starting.");
                 try
                 {
                     var response = await http.GetAsync("http://localhost:5561");
@@ -120,7 +132,7 @@ namespace PlaywrightMultiTest
                 catch { }
             }
 
-            Console.Error.WriteLine("[GlobalSetup] ServerApp failed to start within 30s — integration tests will skip.");
+            throw new Exception("ServerApp did not answer within 30 s.");
         }
     }
 }

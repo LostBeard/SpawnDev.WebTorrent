@@ -1044,7 +1044,8 @@ public partial class Torrent
         }
     }
 
-    /// <summary>Start the rechoke timer.</summary>
+    private bool _unreadablePieceReported;
+
     /// <summary>Unchokes an interested peer right away when fewer than <c>_rechokeNumSlots</c> interested peers are unchoked.</summary>
     private void UnchokeIfSlotFree(Wire wire)
     {
@@ -1053,6 +1054,7 @@ public partial class Torrent
         if (unchokedInterested < _rechokeNumSlots) _ = wire.Unchoke();
     }
 
+    /// <summary>Start the rechoke timer.</summary>
     public void StartRechoke()
     {
         _rechokeTimer?.Dispose();
@@ -1164,6 +1166,12 @@ public partial class Torrent
                     }
                     else
                     {
+                        // The bitfield says we have it. Say so once: peers only see a seeder that never sends.
+                        if (!_unreadablePieceReported)
+                        {
+                            _unreadablePieceReported = true;
+                            OnWarning?.Invoke($"Piece {index} is marked as stored but could not be read, so it was not sent to a peer");
+                        }
                         respond(new Exception("piece data not found in store"), null);
                     }
                 }

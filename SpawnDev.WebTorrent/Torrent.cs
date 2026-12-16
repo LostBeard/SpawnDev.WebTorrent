@@ -972,6 +972,11 @@ public partial class Torrent : IAsyncDisposable
         if (HttpSeeds.Length == 0 && metadata.HttpSeeds != null)
             HttpSeeds = metadata.HttpSeeds;
 
+        // Metadata from peers is the info dict alone. Save the magnet's trackers and web seeds with it, or the torrent restored after a
+        // reload has none of them.
+        if (metadata.IsInfoDictOnly && InfoDictBytes != null && (AnnounceUrls.Length > 0 || UrlList.Length > 0))
+            TorrentFileBytes = TorrentParser.WrapInfoDict(InfoDictBytes, AnnounceUrls, UrlList);
+
         // Initialize chunk store if not already set (e.g., by SeedAsync)
         if (_store == null)
         {
@@ -2621,6 +2626,9 @@ public class TorrentMetadata
     public byte[]? InfoDictBytes { get; set; }
     /// <summary>Original raw .torrent file bytes (for export/re-distribution).</summary>
     public byte[]? OriginalTorrentBytes { get; set; }
+
+    /// <summary>True when this came from a bare info dict (peers, BEP 9): <see cref="OriginalTorrentBytes"/> then has no trackers or web seeds.</summary>
+    internal bool IsInfoDictOnly { get; set; }
     /// <summary>Creator identification string.</summary>
     public string? CreatedBy { get; set; }
     /// <summary>Torrent creation timestamp.</summary>

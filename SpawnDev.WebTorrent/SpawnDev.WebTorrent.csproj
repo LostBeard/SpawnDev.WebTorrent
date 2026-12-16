@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.24</Version>
-		<PackageReleaseNotes>v4.2.24: browsers no longer drop and remake healthy connections every 25 s (in Chromium each incoming data channel was set up twice). Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.25</Version>
+		<PackageReleaseNotes>v4.2.25: after a page reload, torrents added from a magnet announce again and multi-file torrents created in the browser serve their files again. Torrents already saved are repaired. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

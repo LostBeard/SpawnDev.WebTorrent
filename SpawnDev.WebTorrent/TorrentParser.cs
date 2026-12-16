@@ -133,7 +133,7 @@ public static class TorrentParser
             metadata.TotalLength = singleLength;
             metadata.Files = new[]
             {
-                new TorrentFileInfo { Path = metadata.Name, Length = singleLength, Offset = 0 }
+                new TorrentFileInfo { Path = metadata.Name, Name = metadata.Name, Length = singleLength, Offset = 0 }
             };
         }
         else if (info.TryGetValue("files", out var files) && files is List<object> fileList)
@@ -145,12 +145,14 @@ public static class TorrentParser
                 if (fileObj is not Dictionary<string, object> fileDict) continue;
                 long fileLength = fileDict.TryGetValue("length", out var fl) && fl is long fll ? fll : 0;
                 string filePath = metadata.Name;
+                string fileName = metadata.Name;
                 if (fileDict.TryGetValue("path", out var pathObj) && pathObj is List<object> pathParts)
                 {
-                    var parts = pathParts.OfType<byte[]>().Select(p => Encoding.UTF8.GetString(p));
-                    filePath = Path.Combine(metadata.Name, Path.Combine(parts.ToArray()));
+                    var parts = pathParts.OfType<byte[]>().Select(p => Encoding.UTF8.GetString(p)).ToArray();
+                    filePath = MultiFilePath(metadata.Name, parts);
+                    if (parts.Length > 0) fileName = parts[^1].Split('/', '\\')[^1];
                 }
-                parsedFiles.Add(new TorrentFileInfo { Path = filePath, Name = Path.GetFileName(filePath), Length = fileLength, Offset = offset });
+                parsedFiles.Add(new TorrentFileInfo { Path = filePath, Name = fileName, Length = fileLength, Offset = offset });
                 offset += fileLength;
             }
             metadata.TotalLength = offset;
@@ -315,6 +317,45 @@ public static class TorrentParser
         return WrapAndParseInfoDict(infoDictBytes);
     }
 
+    /// <summary>
+    /// <see cref="TorrentFileInfo.Path"/> of a file in a v1 multi-file torrent: the torrent name, then the file's path, always with forward slashes.
+    /// The creator and the parser both use it. When they differed ("a.mp4" when created, "Name/a.mp4" when parsed), a seeded torrent stored its
+    /// files under one path and looked for them under the other after a reload: it reported 100% and could not serve a byte.
+    /// </summary>
+    internal static string MultiFilePath(string torrentName, IEnumerable<string> parts) => string.Join('/', parts.Prepend(torrentName));
+
+    /// <summary>
+    /// A .torrent for an info dict that came from peers (BEP 9), with the trackers and web seeds the torrent is using. The info dict alone has
+    /// neither, so a torrent added from a magnet link came back from storage with no trackers and never announced again.
+    /// </summary>
+    internal static byte[] WrapInfoDict(byte[] infoDictBytes, string[] announceUrls, string[] urlList)
+    {
+        using var ms = new MemoryStream();
+        void Raw(string ascii) => ms.Write(Encoding.ASCII.GetBytes(ascii));
+        void Str(string value) => ms.Write(BencodeEncoder.EncodeBytes(Encoding.UTF8.GetBytes(value)));
+        Raw("d"); // keys in byte order: announce, announce-list, info, url-list
+        if (announceUrls.Length > 0)
+        {
+            Str("announce");
+            Str(announceUrls[0]);
+            Str("announce-list");
+            Raw("l");
+            foreach (var url in announceUrls) { Raw("l"); Str(url); Raw("e"); }
+            Raw("e");
+        }
+        Str("info");
+        ms.Write(infoDictBytes);
+        if (urlList.Length > 0)
+        {
+            Str("url-list");
+            Raw("l");
+            foreach (var url in urlList) Str(url);
+            Raw("e");
+        }
+        Raw("e");
+        return ms.ToArray();
+    }
+
     /// <summary>Wraps bare info-dict bytes in `d4:info...e` and feeds through Parse.</summary>
     private static TorrentMetadata? WrapAndParseInfoDict(byte[] infoDictBytes)
     {
@@ -327,7 +368,10 @@ public static class TorrentParser
 
         var metadata = Parse(torrentBytes);
         if (metadata != null)
+        {
             metadata.OriginalTorrentBytes = torrentBytes;
+            metadata.IsInfoDictOnly = true;
+        }
         return metadata;
     }
 }

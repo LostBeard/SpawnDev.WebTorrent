@@ -200,7 +200,7 @@ public static class TorrentCreator
 
         // Same ordering rule as BuildV2MultiFile so a create/parse round-trip sees the
         // same file sequence. BEP 52 file-tree walk is bytewise path order.
-        var sorted = files.OrderBy(f => f.path, StringComparer.Ordinal).ToArray();
+        var sorted = files.OrderBy(f => f.path, FileTreeOrder).ToArray();
 
         // Single-pass streaming: each read feeds both the v2 IncrementalMerkleHasher AND
         // (in hybrid mode) the v1 piece-hasher. Lengths are declared up-front by the caller,
@@ -452,6 +452,22 @@ public static class TorrentCreator
     /// <summary>Assemble the .torrent bytes + metadata (v1 info dict, SHA-1 infohash) from already-computed
     /// piece hashes. Reused by Lazy-Hash finalization so a lazily-built torrent gets a byte-identical infohash to
     /// an eager <see cref="CreateFromStreamAsync"/> of the same bytes (same assembler, same inputs).</summary>
+    /// <summary>
+    /// The order a BEP 52 file tree is walked in: folder by folder, names compared as bytes. Not the order of the whole path as one string:
+    /// "data/x" comes before "data-1" in the tree, and after it as a string.
+    /// </summary>
+    private static readonly Comparer<string> FileTreeOrder = Comparer<string>.Create((x, y) =>
+    {
+        var a = x.Split('/', '\\');
+        var b = y.Split('/', '\\');
+        for (int i = 0; i < a.Length && i < b.Length; i++)
+        {
+            int c = string.CompareOrdinal(a[i], b[i]);
+            if (c != 0) return c;
+        }
+        return a.Length - b.Length;
+    });
+
     internal static (byte[] torrentBytes, TorrentMetadata metadata) BuildTorrent(
         string name, long totalLength, int pieceLength, List<byte[]> pieceHashes,
         TorrentCreatorOptions options, TorrentFileInfo[] files)
@@ -463,6 +479,17 @@ public static class TorrentCreator
             Array.Copy(pieceHashes[i], 0, piecesConcat, i * hashSize, hashSize);
 
         bool isMultiFile = files.Length > 1;
+
+        // The metadata must name the files exactly as parsing the finished .torrent does: storage keys them by Path, so a torrent restored
+        // from its .torrent has to find what this one stored.
+        static string[] PathParts(TorrentFileInfo f) => f.Path.Split('/', '\\').Where(p => !string.IsNullOrEmpty(p)).ToArray();
+        var metadataFiles = files.Select(f => new TorrentFileInfo
+        {
+            Path = isMultiFile ? TorrentParser.MultiFilePath(name, PathParts(f)) : name,
+            Name = isMultiFile ? PathParts(f).LastOrDefault() ?? name : name,
+            Length = f.Length,
+            Offset = f.Offset,
+        }).ToArray();
 
         // Build info dictionary (bencoded, raw bytes for hash computation)
         // Keys MUST be sorted alphabetically within the dict
@@ -479,7 +506,7 @@ public static class TorrentCreator
                 AppendBencodeKV(infoParts, "length", file.Length);
                 infoParts.AddRange(BencodeEncoder.EncodeBytes(Encoding.UTF8.GetBytes("path")));
                 infoParts.AddRange(Encoding.ASCII.GetBytes("l"));
-                foreach (var part in file.Path.Split('/', '\\').Where(p => !string.IsNullOrEmpty(p)))
+                foreach (var part in PathParts(file))
                     infoParts.AddRange(BencodeEncoder.EncodeBytes(Encoding.UTF8.GetBytes(part)));
                 infoParts.AddRange(Encoding.ASCII.GetBytes("e"));
                 infoParts.AddRange(Encoding.ASCII.GetBytes("e"));
@@ -553,7 +580,7 @@ public static class TorrentCreator
             PieceLength = pieceLength,
             PieceCount = pieceHashes.Count,
             PieceHashes = pieceHashes.ToArray(),
-            Files = files,
+            Files = metadataFiles,
             AnnounceUrls = options.Trackers,
             UrlList = options.WebSeeds,
             CreatedBy = options.CreatedBy,
@@ -1027,6 +1054,10 @@ public static class TorrentCreator
             : CalculatePieceLength(realTotalLength);
         ValidateV2PieceSize(pieceLength);
 
+        // The v1 file list, the v1 pieces and the v2 file tree must all be in the same order (BEP 52). In the order given, the offsets and
+        // pieces made here did not match the ones every reader takes from the sorted file tree.
+        files = files.OrderBy(f => f.path, FileTreeOrder).ToArray();
+
         // Compute v1 pieces over the padded virtual stream. Because each real file starts
         // at a piece boundary and pad bytes are zeros, each piece contains content from
         // EXACTLY ONE real file (possibly with zero-pad tail on the last piece of that file).
@@ -1257,7 +1288,7 @@ public static class TorrentCreator
         // Sort input files into BEP 52 file-tree walk order (bytewise path ordering) so every
         // downstream per-file structure - fileRoots[], filePieceLayers[], flatHashes[],
         // torrentFiles[] - is in the SAME order a parse round-trip sees.
-        files = files.OrderBy(f => f.path, StringComparer.Ordinal).ToArray();
+        files = files.OrderBy(f => f.path, FileTreeOrder).ToArray();
 
         // Hash each file independently, collecting file roots and piece layers.
         var fileRoots = new byte[files.Length][];

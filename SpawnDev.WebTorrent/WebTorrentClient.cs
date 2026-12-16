@@ -814,6 +814,10 @@ public class WebTorrentClient : IAsyncDisposable
                     }
                     var metadata = TorrentParser.Parse(torrentBytes);
                     metadata.OriginalTorrentBytes = torrentBytes;
+                    // The same trackers Add gives it. It also repairs entries saved before 4.2.25 from a magnet link, which hold no trackers
+                    // at all. A private torrent (BEP 27) uses only its own.
+                    if (!metadata.IsPrivate)
+                        metadata.AnnounceUrls = (metadata.AnnounceUrls ?? Array.Empty<string>()).Union(DefaultTrackers).ToArray();
 
                     // Skip if already loaded (compare on wire hash so pure-v2 torrents don't
                     // collide on empty v1 InfoHash)

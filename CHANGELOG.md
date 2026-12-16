@@ -1,5 +1,20 @@
 # Changelog
 
+## 4.2.25 - torrents keep working after a page reload
+
+- **A torrent added from a magnet link kept no trackers.** Its metadata comes from a peer and has no tracker list, and that is
+  what was saved, so after a reload it said "seeding" and never contacted a tracker. The magnet's trackers and web seeds are now
+  saved with it. Torrents already saved without any get the client's default trackers on restore (private torrents do not).
+- **A v1 multi-file torrent created in the browser could not serve after a reload** (`ContentFiles` layout). Its files were stored
+  as `one.mp4` and looked up as `TorrentName/one.mp4`: 100%, seeding, and every downloader stalled at 0%. Created torrents now
+  have the same `TorrentFileInfo.Path` as parsed ones, and files saved under the old path are found.
+- A stored content file that is missing is no longer claimed: its pieces are fetched again. A piece that is marked as stored but
+  cannot be read raises `Torrent.OnWarning`.
+- `TorrentFileInfo.Path` uses forward slashes on every platform (parsed v1 multi-file torrents had backslashes on Windows), and
+  `Name` is set for a parsed single-file torrent.
+- Hybrid and v2 multi-file torrents use the BEP 52 file tree order for everything. A hybrid torrent made from files not already in
+  that order, or either kind with a folder next to a similar name (`data/x.bin`, `data-1.bin`), had piece offsets that did not match its own file tree.
+
 ## 4.2.24 - browsers stop dropping and remaking healthy connections
 
 - Fix: **in Chromium every incoming data channel connected twice.** It arrives already `open` (handled by a deferred connect) and

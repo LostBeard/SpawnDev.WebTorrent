@@ -5,10 +5,21 @@
 		<Nullable>enable</Nullable>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<CompressionEnabled>false</CompressionEnabled>
-		<PublishTrimmed>false</PublishTrimmed>
-		<RunAOTCompilation>false</RunAOTCompilation>
+		<!-- AOT for the GitHub Pages demo: publish with -p:DemoAot=true (the deploy workflow does). PlaywrightMultiTest publishes
+		     this project for every run, so the default stays interpreted (an AOT publish takes minutes). AOT needs trimming; the
+		     test assemblies are rooted below. MEASURED 2026-12-15, 64 MB desktop seeder -> local Chrome: 13.0 -> 22.5 MB/s, and
+		     3.1 -> 5.3 MB/s under a 4x CPU throttle (the receive path is host code, which the interpreter runs ~1.7x slower). -->
+		<DemoAot Condition="'$(DemoAot)' == ''">false</DemoAot>
+		<PublishTrimmed>$(DemoAot)</PublishTrimmed>
+		<RunAOTCompilation>$(DemoAot)</RunAOTCompilation>
 		<PlaywrightMultiTest></PlaywrightMultiTest>
 	</PropertyGroup>
+
+	<!-- Tests are discovered by reflection: keep the app and the shared test assembly whole when trimmed. -->
+	<ItemGroup>
+		<TrimmerRootAssembly Include="SpawnDev.WebTorrent.Demo" />
+		<TrimmerRootAssembly Include="SpawnDev.WebTorrent.Demo.Shared" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">

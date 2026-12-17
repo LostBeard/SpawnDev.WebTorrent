@@ -484,10 +484,10 @@ public class RtcPeer : SimplePeer
         // 120s ceiling now covers wall-clock-stalled SCTP rather than relying on
         // an event we can't trust.
         var sendStart = DateTime.UtcNow;
-        while (_dc.BufferedAmount > MaxBufferedAmount && !Destroyed && _dc.ReadyState == "open")
+        while (_dc.BufferedAmount > _sendQueueLimit && !Destroyed && _dc.ReadyState == "open")
         {
             var tcs = EnsureBufferedAmountLowTcs();
-            if (_dc.BufferedAmount <= MaxBufferedAmount) break;
+            if (_dc.BufferedAmount <= _sendQueueLimit) break;
             try
             {
                 // Race the event against a short polling tick. Whichever wakes
@@ -506,9 +506,9 @@ public class RtcPeer : SimplePeer
             // (Peer.SendRaw) can Destroy the wire and let the dispatcher retry.
             if ((DateTime.UtcNow - sendStart).TotalSeconds >= 120)
             {
-                Console.WriteLine($"[RtcPeer][BACKPRESSURE-STALL] BufferedAmount={_dc.BufferedAmount} MaxBuffered={MaxBufferedAmount} elapsed={((DateTime.UtcNow - sendStart).TotalSeconds):F1}s ReadyState={_dc.ReadyState} dataLen={data.Length}");
+                Console.WriteLine($"[RtcPeer][BACKPRESSURE-STALL] BufferedAmount={_dc.BufferedAmount} MaxBuffered={_sendQueueLimit} elapsed={((DateTime.UtcNow - sendStart).TotalSeconds):F1}s ReadyState={_dc.ReadyState} dataLen={data.Length}");
                 throw new TimeoutException(
-                    $"SCTP backpressure stall: BufferedAmount={_dc.BufferedAmount} stayed above {MaxBufferedAmount} for 120s.");
+                    $"SCTP backpressure stall: BufferedAmount={_dc.BufferedAmount} stayed above {_sendQueueLimit} for 120s.");
             }
         }
 
@@ -522,7 +522,43 @@ public class RtcPeer : SimplePeer
             Console.WriteLine($"[RtcPeer] First Send {data.Length} bytes");
         }
         _dc.Send(data);
+        AdaptSendQueue(data.Length);
     }
+
+    // ── Send queue size (browser) ──
+    // With 64 KB queued a browser sender ran dry before the "buffered amount low" event had gone through the event loop and back: one
+    // connection carried about 11 MB/s between two Chromes, and a second connection to the same peer nearly doubled it (2026-12-16). The
+    // queue now holds about 100 ms at the connection's own speed: never empty on a fast link, and on a slow one a block request still does
+    // not wait long behind queued data. The desktop's event arrives in-process and 64 KB is enough there (over 40 MB/s measured).
+    private const int SendQueueMax = 1024 * 1024;
+    private const double SendQueueSeconds = 0.1;
+    private int _sendQueueLimit = MaxBufferedAmount;
+    private long _sendWindowBytes;
+    private long _sendWindowStart;
+
+    /// <summary>Bytes that may be queued on the data channel before <see cref="Send"/> waits.</summary>
+    internal int SendQueueLimit => _sendQueueLimit;
+
+    private void AdaptSendQueue(int sent)
+    {
+        if (!OperatingSystem.IsBrowser()) return;
+        _sendWindowBytes += sent;
+        var now = Environment.TickCount64;
+        if (_sendWindowStart == 0) { _sendWindowStart = now; return; }
+        var elapsed = now - _sendWindowStart;
+        if (elapsed < 250) return;
+        int limit = SendQueueFor(_sendWindowBytes * 1000.0 / elapsed);
+        _sendWindowBytes = 0;
+        _sendWindowStart = now;
+        // Only on a real change: each set is a call into JavaScript.
+        if (Math.Abs(limit - _sendQueueLimit) < MaxBufferedAmount / 2 || _dc == null) return;
+        _sendQueueLimit = limit;
+        _dc.BufferedAmountLowThreshold = Math.Max(MaxBufferedAmount, limit / 2);
+    }
+
+    /// <summary>The queue for a sender at this speed: <see cref="SendQueueSeconds"/> of it, from 64 KB to 1 MB.</summary>
+    internal static int SendQueueFor(double bytesPerSecond)
+        => (int)Math.Clamp(bytesPerSecond * SendQueueSeconds, MaxBufferedAmount, SendQueueMax);
 
     private TaskCompletionSource<bool>? _bufferedAmountLowTcs;
     private bool _firstSendLogged;

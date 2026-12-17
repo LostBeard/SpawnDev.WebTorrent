@@ -331,17 +331,19 @@
                                         <tr>
                                             <th>Peer ID</th>
                                             <th>Address</th>
-                                            <th style="width:60px;">Type</th>
+                                            <th style="width:80px;">Type</th>
                                             <th style="width:70px;">DL</th>
                                             <th style="width:70px;">UL</th>
                                             <th style="width:60px;">Progress</th>
                                         </tr>
                                     </thead>
                                     <tbody>
-                                        @foreach (var wire in sel.Wires.ToArray())
+                                        @* One row per peer: there can be two connections to the same one. *@
+                                        @foreach (var connections in sel.GetWires().GroupBy(w => w.Type == "webSeed" ? w.RemoteAddress : w.PeerId).SelectMany(g => g.Key == null ? g.Select(w => new[] { w }) : new[] { g.ToArray() }))
                                         {
-                                            var dl = wire.DownloadSpeed();
-                                            var ul = wire.UploadSpeed();
+                                            var wire = connections[0];
+                                            var dl = connections.Sum(w => w.DownloadSpeed());
+                                            var ul = connections.Sum(w => w.UploadSpeed());
                                             var peerId = wire.Type == "webSeed" && wire.RemoteAddress != null
                                                 ? (Uri.TryCreate(wire.RemoteAddress, UriKind.Absolute, out var uri) ? uri.Host : wire.RemoteAddress)
                                                 : wire.PeerId;
@@ -352,7 +354,7 @@
                                                 <td class="qb-mono" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;">
                                                     @(wire.RemoteAddress ?? "---")
                                                 </td>
-                                                <td>@(wire.Type == "webSeed" ? "WebSeed" : "WebRTC")</td>
+                                                <td title="@(connections.Length == 1 ? "1 connection" : $"{connections.Length} connections")">@(wire.Type == "webSeed" ? "WebSeed" : "WebRTC")@(connections.Length > 1 ? $" x{connections.Length}" : "")</td>
                                                 <td class="qb-mono">@(dl > 0 ? FormatSpeed(dl) : "")</td>
                                                 <td class="qb-mono">@(ul > 0 ? FormatSpeed(ul) : "")</td>
                                                 <td class="qb-mono">@(wire.PeerHasAll ? "100%" : wire.PeerPieces != null && wire.PeerPieces.Length > 0 ? $"{wire.PeerPieces.Count(b => b) * 100.0 / wire.PeerPieces.Length:F0}%" : "---")</td>

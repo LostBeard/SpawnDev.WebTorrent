@@ -27,8 +27,8 @@ public abstract partial class WebTorrentTestBase
         while (!(leech.Done && seed.PeerCount > 0 && leech.PeerCount > 0) && DateTime.UtcNow < until) await Task.Delay(100);
         if (!leech.Done) throw new Exception($"fixture: the download did not finish in 60 s (peers seed={seed.PeerCount} leech={leech.PeerCount})");
 
-        // Offers already in flight when the first connection formed may still connect: settle before the baseline.
-        await Task.Delay(8000);
+        // Up to two connections per peer are kept (PeerConnectGate): announce until they are there, then settle before the baseline.
+        for (int i = 0; i < 2; i++) { await Task.WhenAll(seed.AnnounceNowAsync(), leech.AnnounceNowAsync()); await Task.Delay(4000); }
         int seedBefore = seed.GetWires().Length, leechBefore = leech.GetWires().Length;
         if (seedBefore < 1 || leechBefore < 1) throw new Exception($"fixture: not connected after settling (seed {seedBefore}, leech {leechBefore} wires)");
 
@@ -145,5 +145,104 @@ public abstract partial class WebTorrentTestBase
         await Task.Delay(Peer.HandshakeTimeoutMs + 7_000);
         var dead = before.SelectMany(x => x).Count(w => w.Destroyed);
         if (dead > 0) throw new Exception($"{dead} of {before.Sum(x => x.Length)} healthy wires were destroyed within {Peer.HandshakeTimeoutMs / 1000 + 7} s (recent drops: {string.Join(", ", Peer.RecentDrops.TakeLast(8))})");
+    }
+
+    /// <summary>
+    /// A peer found through two trackers gets at most two connections, also when both sides join at the same moment, and counts as one peer.
+    /// TJ saw two connections to each peer in the live demo (2026-12-16): one per tracker, with no limit. Two are kept on purpose, see
+    /// <see cref="PeerConnectGate"/>.
+    /// </summary>
+    [TestMethod(Timeout = 180000, RetryCount = 1)]
+    public async Task Torrent_PeerFoundThroughTwoTrackers_HasAtMostTwoConnections()
+    {
+        // The hub and the ServerApp PlaywrightMultiTest runs.
+        var trackers = new[] { "wss://hub.spawndev.com:44365/announce", "ws://localhost:5561/announce" };
+        var results = new List<string>();
+        bool over = false;
+        // Round 0: a newcomer joins a seeder (all offers go one way). Then both join at the same moment (offers cross).
+        for (int round = 0; round < 4; round++)
+        {
+            var data = RandomNumberGenerator.GetBytes(40_000);
+            var options = new TorrentCreatorOptions { Trackers = trackers };
+            var (bytes, _) = TorrentCreator.CreateFromBytes("two-trackers.bin", data, options);
+            WebTorrentClient NewClient() => new(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
+            await using var seedClient = NewClient();
+            await using var leechClient = NewClient();
+            Torrent seed, leech;
+            if (round == 0)
+            {
+                seed = await seedClient.SeedAsync("two-trackers.bin", data, options);
+                var up = DateTime.UtcNow.AddSeconds(20);
+                while (trackers.Any(t => !seed.TrackerStats.ContainsKey(t)) && DateTime.UtcNow < up) await Task.Delay(50);
+                var missing = trackers.Where(t => !seed.TrackerStats.ContainsKey(t)).ToArray();
+                if (missing.Length > 0) throw new Exception($"fixture: no answer from {string.Join(", ", missing)}");
+                leech = leechClient.Add(bytes);
+            }
+            else
+            {
+                var seeding = seedClient.SeedAsync("two-trackers.bin", data, options);
+                leech = leechClient.Add(bytes);
+                seed = await seeding;
+            }
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (!leech.Done && sw.Elapsed < TimeSpan.FromSeconds(30)) await Task.Delay(50);
+            if (!leech.Done) throw new Exception($"round {round}: not done after 30 s (connections tried: seed {seed.PeersConnected}, leech {leech.PeersConnected})");
+            var doneAt = sw.Elapsed.TotalSeconds;
+            // More announces bring more offers through both trackers.
+            for (int i = 0; i < 2; i++) { await Task.WhenAll(seed.AnnounceNowAsync(), leech.AnnounceNowAsync()); await Task.Delay(3000); }
+            int s = seed.GetWires().Length, l = leech.GetWires().Length;
+            over |= s > PeerConnectGate.MaxPerPeer || l > PeerConnectGate.MaxPerPeer || s < 1 || l < 1 || seed.PeerCount != 1 || leech.PeerCount != 1;
+            results.Add($"round {round}: {s}/{l} connections, {seed.PeerCount}/{leech.PeerCount} peers, done in {doneAt:0.0} s");
+        }
+        var report = string.Join("; ", results);
+        Console.WriteLine(report);
+        if (over) throw new Exception($"one peer, one or two connections expected on each side: {report}");
+    }
+
+    /// <summary>The rules of <see cref="PeerConnectGate"/>, without a network: who waits, who goes ahead, and when a waiting one may go.</summary>
+    [TestMethod]
+    public async Task PeerConnectGate_TwoPerPeer_AndCrossedOffersDoNotBlockEachOther()
+    {
+        await Task.CompletedTask;
+        const string small = "1111111111111111111111111111111111111111", large = "9999999999999999999999999999999999999999";
+        var gate = new PeerConnectGate(small);
+        var first = gate.TryBegin(large, weInitiated: false);
+        var second = gate.TryBegin(large, weInitiated: false);
+        if (first == null || second == null) throw new Exception("two connections to one peer are allowed");
+        if (gate.TryBegin(large, weInitiated: false) != null) throw new Exception("a third offer from the same peer must wait");
+        if (gate.TryBegin("5555555555555555555555555555555555555555", weInitiated: false) == null) throw new Exception("another peer must not wait");
+        gate.End(large, first);
+        if (gate.TryBegin(large, weInitiated: false) == null) throw new Exception("after a failed attempt the waiting offer must be used");
+        gate.End(large, first);
+        if (gate.TryBegin(large, weInitiated: false) != null) throw new Exception("ending an attempt twice must not release another one");
+
+        bool tcp = true;
+        var other = new PeerConnectGate(small, _ => tcp);
+        if (other.TryBegin(large, weInitiated: false) != null) throw new Exception("a peer connected another way needs no WebRTC connection");
+        tcp = false;
+        if (other.TryBegin(large, weInitiated: false) == null) throw new Exception("once the other connection is gone the offer must be used");
+
+        // Two trackers, both sides joining at once: each answers the other's two offers, then gets the answers to its own two.
+        var atSmall = new PeerConnectGate(small);
+        var atLarge = new PeerConnectGate(large);
+        for (int i = 0; i < 2; i++)
+            if (atSmall.TryBegin(large, weInitiated: false) == null || atLarge.TryBegin(small, weInitiated: false) == null) throw new Exception("fixture: both answer two");
+        int smallGoes = 0, largeGoes = 0;
+        for (int i = 0; i < 2; i++)
+        {
+            if (atSmall.TryBegin(large, weInitiated: true) != null) smallGoes++;
+            if (atLarge.TryBegin(small, weInitiated: true) != null) largeGoes++;
+        }
+        if (smallGoes != 2 || largeGoes != 0) throw new Exception($"crossed offers: the smaller id's two connections must go ahead and only those (small {smallGoes}, large {largeGoes})");
+        if (atSmall.TryBegin(large, weInitiated: true) != null) throw new Exception("a third answer must wait");
+    }
+
+    /// <summary>The send queue follows the connection's speed, within its limits.</summary>
+    [TestMethod]
+    public async Task RtcPeer_SendQueue_FollowsTheSpeed()
+    {
+        await Task.CompletedTask;
+        foreach (var (speed, expected) in new[] { (0.0, 64 * 1024), (500_000.0, 64 * 1024), (5_000_000.0, 500_000), (100_000_000.0, 1024 * 1024) })
+            if (RtcPeer.SendQueueFor(speed) != expected) throw new Exception($"{speed} B/s: queue {RtcPeer.SendQueueFor(speed)}, expected {expected}");
     }
 }

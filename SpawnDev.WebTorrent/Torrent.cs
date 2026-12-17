@@ -1246,7 +1246,8 @@ public partial class Torrent : IAsyncDisposable
             requestTurnCredentials: _client.UseTrackerTurnCredentials,
             currentStats: CurrentAnnounceOptions
         );
-        _discovery.IsConnectedToPeer = IsConnectedToPeer;
+        _discovery.IsConnectedToPeer = id => GetWires().Any(w => !w.Destroyed && w.SimplePeer is not (null or RtcPeer)
+            && string.Equals(w.PeerId, id, StringComparison.OrdinalIgnoreCase) && !w.SimplePeer.IsTransportDead);
         _client.RegisterTurnTrackers(_discovery.WebSocketTrackers);
 
         _discovery.OnWebRtcPeer += AddPeer;

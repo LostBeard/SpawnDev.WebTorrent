@@ -79,8 +79,9 @@ public class Discovery : IAsyncDisposable
     public event Action? OnTrackerAnnounce;
     public event Action<string>? OnWarning;
 
-    /// <summary>Given a peer id (lowercase hex), true when there is already a live connection to that peer: WebSocket trackers then
-    /// hold its offers and answers, and use them only if that connection dies. Set by <see cref="Torrent"/>.</summary>
+    /// <summary>Given a peer id (lowercase hex), true when no WebRTC connection to that peer is wanted, because it is connected another way:
+    /// WebSocket trackers then hold its offers and answers, and use them only if that changes. WebRTC connections themselves are limited to
+    /// two per peer without this. Set by <see cref="Torrent"/>.</summary>
     public Func<string, bool>? IsConnectedToPeer { get; set; }
     public event Action<TrackerUpdate>? OnTrackerUpdate;
 
@@ -105,6 +106,9 @@ public class Discovery : IAsyncDisposable
         _createPeerFunc = createPeerFunc;
         _http = http;
 
+        // One for all trackers: it limits the connections to a peer found through several.
+        var gate = new PeerConnectGate(Convert.ToHexString(peerId).ToLowerInvariant(), id => IsConnectedToPeer?.Invoke(id) ?? false);
+
         Console.WriteLine($"[Discovery] Creating for {InfoHashHex}, {announceUrls.Length} trackers");
         foreach (var url in announceUrls)
         {
@@ -121,7 +125,7 @@ public class Discovery : IAsyncDisposable
                     peerFactory: createPeerFunc,
                     onUpdate: (update) => OnTrackerUpdate?.Invoke(update),
                     onWarning: (msg) => OnWarning?.Invoke(msg),
-                    isConnectedToPeer: id => IsConnectedToPeer?.Invoke(id) ?? false);
+                    gate: gate);
                 Action announceHandler = () =>
                 {
                     if (Destroyed) return;

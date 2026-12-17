@@ -151,9 +151,12 @@ public class WebSocketTracker : IAsyncDisposable
     // ========================
     // CONSTRUCTOR
     // ========================
+    private readonly string _ownId;
+
     private WebSocketTracker(string announceUrl, byte[] peerId, Func<bool, SimplePeer> createPeerFunc)
     {
         _defaultFactory = createPeerFunc;
+        _ownId = Convert.ToHexString(peerId).ToLowerInvariant();
         _signal = TrackerSignalingClient.GetOrCreate(announceUrl, peerId);
 
         _signal.OnConnected += () => OnAnnounce?.Invoke();
@@ -178,17 +181,21 @@ public class WebSocketTracker : IAsyncDisposable
     // ========================
     /// <summary>Subscribe to events for a specific info_hash on this shared tracker connection.</summary>
     public void Subscribe(byte[] infoHash, Action<SimplePeer> onPeer, Func<bool, SimplePeer>? peerFactory = null, Action<TrackerUpdate>? onUpdate = null, Action<string>? onWarning = null)
-        => Subscribe(infoHash, onPeer, peerFactory, onUpdate, onWarning, isConnectedToPeer: null);
+        => Subscribe(infoHash, onPeer, peerFactory, onUpdate, onWarning, (Func<string, bool>?)null);
 
     /// <summary>Subscribe to events for a specific info_hash on this shared tracker connection.</summary>
     /// <param name="isConnectedToPeer">Given a peer id (lowercase hex), true when the subscriber already has a live connection to
     /// that peer: its offers and answers are then held, and used only if that connection dies, so periodic announces do not pile up
     /// duplicate connections.</param>
     public void Subscribe(byte[] infoHash, Action<SimplePeer> onPeer, Func<bool, SimplePeer>? peerFactory, Action<TrackerUpdate>? onUpdate, Action<string>? onWarning, Func<string, bool>? isConnectedToPeer)
+        => Subscribe(infoHash, onPeer, peerFactory, onUpdate, onWarning, new PeerConnectGate(_ownId, isConnectedToPeer));
+
+    /// <param name="gate">Shared by all trackers of one torrent: it limits the connections to a peer found through several.</param>
+    internal void Subscribe(byte[] infoHash, Action<SimplePeer> onPeer, Func<bool, SimplePeer>? peerFactory, Action<TrackerUpdate>? onUpdate, Action<string>? onWarning, PeerConnectGate gate)
     {
         var room = RoomKey.FromBytes(infoHash);
         var wire = room.ToWireString();
-        var handler = new SimplePeerRoomHandler(peerFactory ?? _defaultFactory, onPeer, onUpdate, onWarning, OnWarning, isConnectedToPeer);
+        var handler = new SimplePeerRoomHandler(peerFactory ?? _defaultFactory, onPeer, onUpdate, onWarning, OnWarning, gate);
         _handlers[wire] = handler;
         _signal.Subscribe(room, handler);
     }
@@ -293,7 +300,9 @@ public class WebSocketTracker : IAsyncDisposable
         // moment that wire dies, and expires unused if the wire stays up. Held, not dropped: a peer that removes a torrent
         // and adds it again offers while our side still holds its old wire, and its next offer is a whole announce interval
         // away (dropping stalled a rejoin for 50 s and more). Nothing established is closed.
-        private readonly Func<string, bool>? _isConnectedToPeer;
+        //
+        // 4.2.26: the limit is two connections per peer, made or being made, across all the torrent's trackers (PeerConnectGate says why two).
+        private readonly PeerConnectGate _gate;
         private readonly Func<bool, SimplePeer> _factory;
         private readonly Action<SimplePeer> _onPeer;
         private readonly Action<TrackerUpdate>? _onUpdate;
@@ -305,9 +314,9 @@ public class WebSocketTracker : IAsyncDisposable
         // timer callbacks race to remove them.
         private readonly ConcurrentDictionary<string, (SimplePeer peer, Timer? timer)> _pendingOffers = new();
 
-        public SimplePeerRoomHandler(Func<bool, SimplePeer> factory, Action<SimplePeer> onPeer, Action<TrackerUpdate>? onUpdate, Action<string>? onWarning, Action<string>? trackerOnWarning, Func<string, bool>? isConnectedToPeer = null)
+        public SimplePeerRoomHandler(Func<bool, SimplePeer> factory, Action<SimplePeer> onPeer, Action<TrackerUpdate>? onUpdate, Action<string>? onWarning, Action<string>? trackerOnWarning, PeerConnectGate gate)
         {
-            _isConnectedToPeer = isConnectedToPeer;
+            _gate = gate;
             _factory = factory;
             _onPeer = onPeer;
             _onUpdate = onUpdate;
@@ -391,22 +400,18 @@ public class WebSocketTracker : IAsyncDisposable
             }
         }
 
-        private bool AlreadyConnectedTo(byte[] remotePeerId)
-            => _isConnectedToPeer != null && _isConnectedToPeer(Convert.ToHexString(remotePeerId).ToLowerInvariant());
-
         // Newest held offer / answer per remote peer (hex id): a newer one replaces the older.
         private readonly ConcurrentDictionary<string, object> _heldOffers = new();
         private readonly ConcurrentDictionary<string, object> _heldAnswers = new();
         private volatile bool _closed;
 
         /// <summary>
-        /// True as soon as there is no live connection to the peer (at once, normally). False when the connection stayed up for
+        /// An attempt to connect, as soon as the peer is below its connection limit (at once, normally). Null when it stayed at the limit for
         /// the rest of the signal's useful life, a newer signal from the same peer replaced this one, or the torrent unsubscribed.
         /// </summary>
-        private async Task<bool> WaitUntilNotConnectedAsync(byte[] remotePeerId, ConcurrentDictionary<string, object> held, Func<bool> stillUseful)
+        private async Task<PeerConnectGate.Attempt?> WaitForTurnAsync(string id, bool weInitiated, ConcurrentDictionary<string, object> held, Func<bool> stillUseful)
         {
-            if (!AlreadyConnectedTo(remotePeerId)) return true;
-            var id = Convert.ToHexString(remotePeerId).ToLowerInvariant();
+            if (_gate.TryBegin(id, weInitiated) is { } now) return now;
             var ticket = new object();
             held[id] = ticket;
             var started = Environment.TickCount64;
@@ -416,10 +421,10 @@ public class WebSocketTracker : IAsyncDisposable
                 while (Environment.TickCount64 - started < OfferTimeout - 10_000)
                 {
                     await Task.Delay(200).ConfigureAwait(false);
-                    if (_closed || !stillUseful() || !held.TryGetValue(id, out var latest) || !ReferenceEquals(latest, ticket)) return false;
-                    if (!AlreadyConnectedTo(remotePeerId)) return true;
+                    if (_closed || !stillUseful() || !held.TryGetValue(id, out var latest) || !ReferenceEquals(latest, ticket)) return null;
+                    if (_gate.TryBegin(id, weInitiated) is { } attempt) return attempt;
                 }
-                return false;
+                return null;
             }
             finally { held.TryRemove(new KeyValuePair<string, object>(id, ticket)); }
         }
@@ -427,7 +432,9 @@ public class WebSocketTracker : IAsyncDisposable
         public async Task<string?> HandleOfferAsync(byte[] remotePeerId, byte[] offerId, string offerSdp, CancellationToken ct)
         {
             // Held past its useful life = no answer: the remote's offer expires on its OfferTimeout, like any offer nobody took.
-            if (!await WaitUntilNotConnectedAsync(remotePeerId, _heldOffers, () => true).ConfigureAwait(false)) return null;
+            var remoteId = Convert.ToHexString(remotePeerId).ToLowerInvariant();
+            var attempt = await WaitForTurnAsync(remoteId, weInitiated: false, _heldOffers, () => true).ConfigureAwait(false);
+            if (attempt == null) return null;
 
             SimplePeer? peer = null;
             try
@@ -442,6 +449,7 @@ public class WebSocketTracker : IAsyncDisposable
                 }
 
                 await peer.InitAsync().ConfigureAwait(false);
+                _gate.Attach(remoteId, attempt, peer);
 
                 // Route the peer to the consumer BEFORE signaling the offer so the
                 // consumer can wire up OnData / OnConnect handlers before traffic
@@ -470,6 +478,7 @@ public class WebSocketTracker : IAsyncDisposable
                 // so the BT-layer DUP-OBSERVED + handshake-timeout paths own the
                 // lifecycle from here. Letting the PC sit idle until BT-layer or
                 // ICE-disconnect cleans it up is correct.
+                _gate.End(remoteId, attempt);
                 return null;
             }
             catch (Exception ex)
@@ -481,6 +490,7 @@ public class WebSocketTracker : IAsyncDisposable
                 // cleanup. If `_factory` itself threw before `_onPeer` was called,
                 // `peer` is unrouted and will be GC'd; we accept the leak in
                 // exchange for no cascade.
+                _gate.End(remoteId, attempt);
                 return null;
             }
         }
@@ -489,10 +499,16 @@ public class WebSocketTracker : IAsyncDisposable
         {
             var offerIdHex = Convert.ToHexString(offerId).ToLowerInvariant();
             // While held, the offer stays in _pendingOffers: its OfferTimeout timer disposes it, as for every unanswered offer.
-            if (!await WaitUntilNotConnectedAsync(remotePeerId, _heldAnswers, () => _pendingOffers.ContainsKey(offerIdHex)).ConfigureAwait(false)) return;
+            var remoteId = Convert.ToHexString(remotePeerId).ToLowerInvariant();
+            var attempt = await WaitForTurnAsync(remoteId, weInitiated: true, _heldAnswers, () => _pendingOffers.ContainsKey(offerIdHex)).ConfigureAwait(false);
+            if (attempt == null) return;
 
             if (!_pendingOffers.TryRemove(offerIdHex, out var entry))
+            {
+                _gate.End(remoteId, attempt);
                 return;
+            }
+            _gate.Attach(remoteId, attempt, entry.peer);
 
             entry.timer?.Dispose();
 

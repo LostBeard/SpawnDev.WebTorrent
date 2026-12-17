@@ -1,5 +1,19 @@
 # Changelog
 
+## 4.2.26 - no more stalls from a desktop seeder; two connections per peer, not one per tracker
+
+- **A browser downloading from a desktop seeder could stall for seconds to minutes after one lost packet**, mostly past the first
+  60 MB. The desktop's SCTP receiver threw away nearly all block requests that followed the lost one (SpawnDev.SIPSorcery 10.0.22
+  through SpawnDev.RTC 2.5.20). 128 MB to Chrome on one PC: 3 s to more than 55 s before, 3 to 4 s every time now.
+- **At most two connections per peer, across all trackers of a torrent.** Each tracker delivered its own offers and all were
+  accepted, so five trackers could mean five connections to one peer. Two are kept on purpose: over the internet a browser sent
+  9.5 to 9.7 MB/s to a BrowserStack Windows machine with two and 5.1 to 5.4 MB/s with one, because a lost packet halves the rate of
+  one connection while the other keeps going. Offers beyond the limit wait and are used if a connection fails.
+- A browser's send queue follows the connection's speed (100 ms of it, 64 KB to 1 MB; it was always 64 KB, which ran dry between
+  events): about 11 to 20 MB/s for one connection between two Chromes on one PC.
+- `Discovery.IsConnectedToPeer` now means "connected another way than WebRTC"; the WebRTC limit needs no callback.
+- Demo: the Peers tab has one row per peer and says how many connections it has ("WebRTC x2").
+
 ## 4.2.25 - torrents keep working after a page reload
 
 - **A torrent added from a magnet link kept no trackers.** Its metadata comes from a peer and has no tracker list, and that is

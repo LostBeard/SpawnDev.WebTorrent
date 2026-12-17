@@ -454,6 +454,11 @@ namespace PlaywrightMultiTest
                             }
                             else if (rowTest.Result == TestResult.Error)
                             {
+                                // ResultText is only "Error"; the exception itself is in Error.
+                                if (!string.IsNullOrWhiteSpace(unitTest.Error))
+                                {
+                                    stateMessage = unitTest.Error;
+                                }
                                 if (string.IsNullOrWhiteSpace(stateMessage))
                                 {
                                     stateMessage = "Failed";

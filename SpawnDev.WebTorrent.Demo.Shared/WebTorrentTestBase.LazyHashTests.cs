@@ -81,6 +81,16 @@ public abstract partial class WebTorrentTestBase
     [TestMethod(Timeout = 300000, RetryCount = 2, Category = "HeavyModel")]
     public async Task LazyHash_RandomAccessRead_MidDownload_MatchesDirectRange()
     {
+        // The file is three pieces, all fetched at once, so now and then the tail piece is the last to arrive and the download is complete
+        // when the read returns. The bytes must be right every time; the read must return before the end in one of the attempts.
+        for (int attempt = 1; attempt <= 6; attempt++)
+            if (await TailReadReturnsMidDownload()) return;
+        throw new Exception("in 6 attempts the tail read never returned before the whole file was downloaded");
+    }
+
+    /// <returns>True when the read returned before the download was complete.</returns>
+    private async Task<bool> TailReadReturnsMidDownload()
+    {
         var url = LazyModelsUrl;
         var client = new WebTorrentClient();
         try
@@ -97,7 +107,7 @@ public abstract partial class WebTorrentTestBase
             long tailOffset = file.Length - chunk;
             var got = await file.ReadAsync(tailOffset, chunk, cts.Token);
             if (got == null || got.Length != chunk) throw new Exception($"tail read returned {got?.Length ?? 0} of {chunk}");
-            if (t.Done) throw new Exception("the whole file finished downloading before the tail read returned — not a true mid-download random-access test");
+            bool midDownload = !t.Done;
 
             // Oracle: a direct HTTP Range GET of the same span.
             byte[] expected;
@@ -113,7 +123,8 @@ public abstract partial class WebTorrentTestBase
             if (!got.SequenceEqual(expected))
                 throw new Exception("mid-download tail read bytes != direct Range GET — random-access read is wrong");
 
-            Console.WriteLine($"[LazyHash] random-access tail read ({chunk} B @ {tailOffset}) mid-download matches direct Range GET");
+            Console.WriteLine($"[LazyHash] random-access tail read ({chunk} B @ {tailOffset}) matches direct Range GET, mid-download: {midDownload}");
+            return midDownload;
         }
         catch (UnsupportedTestException) { throw; }
         catch (Exception ex) when (ex.Message.Contains("No connection") || ex.Message.Contains("network")

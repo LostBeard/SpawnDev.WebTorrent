@@ -218,6 +218,17 @@ public class WebSocketTracker : IAsyncDisposable
         };
     }
 
+    /// <summary>
+    /// How many offers an announce needs. Each is a whole connection, open until somebody answers or it expires, and Chrome refuses a page
+    /// more than 500, closed ones included until its garbage collector has run. A torrent that was alone, or connected to everybody there,
+    /// still made five for each tracker with every announce. One is always made: the count may be old, and a newcomer brings its own.
+    /// </summary>
+    internal static int OffersNeeded(int asked, int peersInSwarm, int connections)
+        => peersInSwarm < 1 ? asked : Math.Clamp(PeerConnectGate.MaxPerPeer * (peersInSwarm - 1) - connections, Math.Min(1, asked), asked);
+
+    /// <summary>How long after an announce whose offers could not be made it is sent again.</summary>
+    internal int RetryOffersMs { get; set; } = 10_000;
+
     // ========================
     // SUBSCRIBE / UNSUBSCRIBE (per-torrent)
     // ========================
@@ -238,6 +249,10 @@ public class WebSocketTracker : IAsyncDisposable
         var room = RoomKey.FromBytes(infoHash);
         var wire = room.ToWireString();
         var handler = new SimplePeerRoomHandler(peerFactory ?? _defaultFactory, onPeer, onUpdate, onWarning, OnWarning, gate);
+        handler.AnnounceAgain = () => handler.LastAnnounce is { Event: not "stopped" } last
+            ? AnnounceAsync(infoHash, new AnnounceOptions { Uploaded = last.Uploaded, Downloaded = last.Downloaded, Left = last.Left, Numwant = last.Numwant, Port = last.Port, Event = last.Event == "paused" ? "paused" : null })
+            : Task.CompletedTask;
+        handler.RetryMs = RetryOffersMs;
         _handlers[wire] = handler;
         _signal.Subscribe(room, handler);
     }
@@ -264,6 +279,7 @@ public class WebSocketTracker : IAsyncDisposable
         _ = peerId;
 
         var room = RoomKey.FromBytes(infoHash);
+        if (_handlers.TryGetValue(room.ToWireString(), out var handler)) handler.LastAnnounce = opts;
         var signalingOpts = new RtcAnnounceOptions
         {
             Event = opts.Event,
@@ -367,7 +383,17 @@ public class WebSocketTracker : IAsyncDisposable
             _trackerOnWarning = trackerOnWarning;
         }
 
-        public void RaiseUpdate(TrackerUpdate update) => _onUpdate?.Invoke(update);
+        public void RaiseUpdate(TrackerUpdate update) { _swarm = update; _onUpdate?.Invoke(update); }
+
+        // The tracker's last word on how many peers it has for this torrent, and the peers that reached us through it.
+        private volatile TrackerUpdate? _swarm;
+        private readonly ConcurrentDictionary<string, byte> _metHere = new();
+
+        /// <summary>The options of the newest announce, for <see cref="AnnounceAgain"/>.</summary>
+        public volatile AnnounceOptions? LastAnnounce;
+        public Func<Task>? AnnounceAgain;
+        public int RetryMs = 10_000;
+        private int _retrying;
 
         public void DisposePending()
         {
@@ -383,13 +409,26 @@ public class WebSocketTracker : IAsyncDisposable
 
         public async Task<IReadOnlyList<SignalingOffer>> CreateOffersAsync(int count, CancellationToken ct)
         {
+            if (_swarm is { } swarm) count = OffersNeeded(count, swarm.Complete + swarm.Incomplete, _metHere.Keys.Sum(_gate.Count));
             // Match JS WebTorrent: generate all offers in parallel.
             var tasks = new Task<SignalingOffer?>[count];
             for (int i = 0; i < count; i++)
                 tasks[i] = GenerateOneAsync(ct);
 
             var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-            return results.Where(r => r is not null).Cast<SignalingOffer>().ToList();
+            var offers = results.Where(r => r is not null).Cast<SignalingOffer>().ToList();
+            // Not one could be made (the browser refuses connections, for example): do not leave the torrent without peers until the next announce.
+            if (offers.Count == 0 && count > 0 && !_closed && !ct.IsCancellationRequested && Interlocked.Exchange(ref _retrying, 1) == 0) _ = AnnounceLaterAsync();
+            return offers;
+        }
+
+        private async Task AnnounceLaterAsync()
+        {
+            await Task.Delay(RetryMs).ConfigureAwait(false);
+            _retrying = 0;
+            if (_closed || AnnounceAgain == null) return;
+            try { await AnnounceAgain().ConfigureAwait(false); }
+            catch (Exception ex) { _onWarning?.Invoke($"Announcing again failed: {ex.Message}"); }
         }
 
         private async Task<SignalingOffer?> GenerateOneAsync(CancellationToken ct)
@@ -484,6 +523,7 @@ public class WebSocketTracker : IAsyncDisposable
         {
             // Held past its useful life = no answer: the remote's offer expires on its OfferTimeout, like any offer nobody took.
             var remoteId = Convert.ToHexString(remotePeerId).ToLowerInvariant();
+            _metHere[remoteId] = 1;
             var attempt = await WaitForTurnAsync(remoteId, weInitiated: false, _heldOffers, () => true).ConfigureAwait(false);
             if (attempt == null) return null;
 
@@ -551,6 +591,7 @@ public class WebSocketTracker : IAsyncDisposable
             var offerIdHex = Convert.ToHexString(offerId).ToLowerInvariant();
             // While held, the offer stays in _pendingOffers: its OfferTimeout timer disposes it, as for every unanswered offer.
             var remoteId = Convert.ToHexString(remotePeerId).ToLowerInvariant();
+            _metHere[remoteId] = 1;
             var attempt = await WaitForTurnAsync(remoteId, weInitiated: true, _heldAnswers, () => _pendingOffers.ContainsKey(offerIdHex)).ConfigureAwait(false);
             if (attempt == null) return;
 

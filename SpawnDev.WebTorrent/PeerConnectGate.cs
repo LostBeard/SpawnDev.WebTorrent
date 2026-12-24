@@ -60,6 +60,13 @@ internal sealed class PeerConnectGate
         }
     }
 
+    /// <summary>Connections to this peer, made or being made; as many as there may be when it is connected another way.</summary>
+    public int Count(string remoteId)
+    {
+        if (_unneeded?.Invoke(remoteId) == true) return MaxPerPeer;
+        lock (_peers) return _peers.TryGetValue(remoteId, out var list) ? list.Count(a => a.Counts) : 0;
+    }
+
     /// <summary>Ties the attempt to its connection: it counts for as long as that is open.</summary>
     public void Attach(string remoteId, Attempt attempt, SimplePeer peer)
     {

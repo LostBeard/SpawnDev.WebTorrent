@@ -233,6 +233,73 @@ public abstract partial class WebTorrentTestBase
     }
 
     /// <summary>
+    /// An announce makes as many offers as somebody could use. Every offer is a connection, and a page may only make so many: a torrent that was
+    /// alone or connected to everybody made five for each tracker with every announce.
+    /// </summary>
+    [TestMethod(Timeout = 60000)]
+    public async Task Tracker_Announce_OffersOnlyWhatSomebodyCanUse()
+    {
+        foreach (var (asked, swarm, connections, expected) in new[] { (5, 0, 0, 5), (5, 1, 0, 1), (5, 2, 0, 2), (5, 2, 1, 1), (5, 2, 2, 1), (5, 4, 0, 5), (5, 4, 3, 3), (5, 4, 9, 1), (0, 4, 0, 0) })
+            if (WebSocketTracker.OffersNeeded(asked, swarm, connections) is var n && n != expected) throw new Exception($"{asked} asked, {swarm} in the swarm, {connections} connections: {n} offers, expected {expected}");
+
+        var options = new TorrentCreatorOptions { Trackers = new[] { "ws://localhost:5561/announce" } };
+        await using var client = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
+        var alone = await client.SeedAsync("alone.bin", RandomNumberGenerator.GetBytes(20_000), options);
+        for (int i = 0; i < 200 && alone.TrackerStats.Count == 0; i++) await Task.Delay(50);
+        if (alone.TrackerStats.Count == 0) throw new Exception("fixture: no answer from the tracker in 10 s");
+        // A torrent may announce twice at the start (when it is added and when the tracker connects), before anything is known: let that end.
+        int first = -1;
+        for (int i = 0; i < 20 && first != alone.PeersAttempted; i++) { first = alone.PeersAttempted; await Task.Delay(1000); }
+        await alone.AnnounceNowAsync();
+        int again = alone.PeersAttempted - first;
+        if (first < 5 || again != 1) throw new Exception($"alone in the swarm: {first} offers at the start (expected 5 or more: nothing is known yet), {again} with the next announce (expected 1)");
+
+        // Now with somebody there. Two connections to one peer are all there can be, so another announce again needs no more than the one.
+        await using var other = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
+        var leech = other.Add(alone.TorrentFileBytes!);
+        for (int i = 0; i < 4 && !(leech.Done && alone.GetWires().Length == PeerConnectGate.MaxPerPeer); i++)
+        {
+            for (int k = 0; k < 100 && !leech.Done; k++) await Task.Delay(100);
+            await alone.AnnounceNowAsync();
+            await Task.Delay(2000);
+        }
+        if (!leech.Done || alone.GetWires().Length != PeerConnectGate.MaxPerPeer) throw new Exception($"fixture: done {leech.Done}, {alone.GetWires().Length} connections, expected {PeerConnectGate.MaxPerPeer}");
+        int before = alone.PeersAttempted;
+        await alone.AnnounceNowAsync();
+        if (alone.PeersAttempted - before != 1) throw new Exception($"connected to the only other peer: {alone.PeersAttempted - before} offers, expected 1");
+    }
+
+    /// <summary>
+    /// When no offer can be made (Chrome refuses a page more than 500 connections until its garbage collector has run), the announce goes out
+    /// without one. It is repeated soon; the next regular one can be minutes away.
+    /// </summary>
+    [TestMethod(Timeout = 60000)]
+    public async Task Tracker_OffersRefused_AnnouncesAgainSoon()
+    {
+        await using var client = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
+        var tracker = WebSocketTracker.Acquire("ws://localhost:5561/announce", client.PeerIdBuffer, client.CreatePeer);
+        var room = RandomNumberGenerator.GetBytes(20);
+        try
+        {
+            tracker.RetryOffersMs = 300;
+            int asked = 0, made = 0;
+            tracker.Subscribe(room, _ => { }, initiator =>
+            {
+                if (Interlocked.Increment(ref asked) <= 10) throw new InvalidOperationException("Cannot create so many PeerConnections");
+                Interlocked.Increment(ref made);
+                return client.CreatePeer(initiator);
+            });
+            await tracker.AnnounceAsync(room, new AnnounceOptions { Event = "started", Left = 1 });
+            for (int i = 0; i < 200 && made == 0; i++) await Task.Delay(50);
+            if (made == 0) throw new Exception($"no offer was made in 10 s after the first ones were refused ({asked} tries)");
+            await Task.Delay(1500);
+            int later = asked; await Task.Delay(1000);
+            if (asked != later) throw new Exception($"it goes on announcing after the offers were made ({asked - later} more in 1 s)");
+        }
+        finally { tracker.Unsubscribe(room); await tracker.ReleaseAsync(); }
+    }
+
+    /// <summary>
     /// The torrents of a client share one socket per tracker, and it closes with the last of them (as in the JS client). Every client that ended
     /// used to leave its tracker sockets open for as long as the page or process lived.
     /// </summary>

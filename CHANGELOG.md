@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.2.27 - Safari: right files and no full disk; interrupted downloads go on
+
+- **Safari left a copy of every stored file on the disk, and in the `ContentFiles` layout it could fill the visitor's disk.** It does so each
+  time a page finishes writing to a file (https://bugs.webkit.org/show_bug.cgi?id=337393), and removing the torrent does not give the space
+  back. Moving a finished download into its files did that with the whole file once per 64 pieces. Now nothing is left behind.
+- **A finished `ContentFiles` torrent is moved into its files without copying them**, in a page of any browser. Until now the browser copied
+  each file before every 64 pieces. Only a shared worker in Chrome, which cannot start the worker that is needed, still does it that way.
+  In a Safari page whose content security policy forbids `blob:` workers a torrent stays in its piece files.
+- **Safari stored torrents of several files wrongly in the `ContentFiles` layout** when the store ran in a page: a piece
+  that crosses from one file into the next was written whole to both, so one file was too long and the next one began with the
+  wrong bytes. Files stored that way before are recognised by their length when the torrent is restored, and only the pieces they
+  spoiled are fetched again.
+- **A `ContentFiles` download that was interrupted twice started from zero.** One missing or bad piece in a finished torrent did the same.
+  Each piece is now read from where it is.
+- Two tabs with the same torrent: when one has moved it into its files, the other one reads them there. Before, it found its piece files gone
+  and downloaded the torrent again.
+- When a content file could not be finished, for example on a full disk, the piece files were removed all the same. They stay now.
+- In a worker, a file that another tab had open made the store give up fast file access until the page was reloaded.
+- SpawnDev.SpawnJS 3.0.14 -> 3.0.22.
+
 ## 4.2.26 - no more stalls from a desktop seeder; two connections per peer, not one per tracker
 
 - **A browser downloading from a desktop seeder could stall for seconds to minutes after one lost packet**, mostly past the first

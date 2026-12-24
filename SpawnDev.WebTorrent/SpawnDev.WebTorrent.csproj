@@ -9,8 +9,8 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.26</Version>
-		<PackageReleaseNotes>v4.2.26: downloads from a desktop peer no longer stall after a lost packet (RTC 2.5.20); at most two connections per peer however many trackers find it; faster sending from browsers. Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.27</Version>
+		<PackageReleaseNotes>v4.2.27: Safari no longer leaves copies of stored files on the disk and stores torrents of several files correctly; a finished torrent is moved into its files without copying them; downloads interrupted twice go on where they were. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

@@ -1,5 +1,6 @@
 using SpawnDev.AsyncFileSystem;
 using SpawnDev.SpawnJS.JSObjects;
+using SpawnDev.SpawnJS.Toolbox;
 
 namespace SpawnDev.WebTorrent.Storage;
 
@@ -39,8 +40,8 @@ namespace SpawnDev.WebTorrent.Storage;
 /// <c>SeedFromMetadataAsync</c> already documents. Only ever lose bits, never invent them.
 /// </para>
 /// <para>
-/// ⚠️ Sync access handles need a DEDICATED worker (measured: a shared worker has no
-/// <c>createSyncAccessHandle</c> at all). Where they are unavailable this falls back to
+/// ⚠️ Sync access handles need a DEDICATED worker, in Safari a shared one will do (measured by Lore, 2026-12-24: Safari 26.4 and 27 have
+/// <c>createSyncAccessHandle</c> in a shared worker, Chrome 159 and Firefox 162 do not). Where they are unavailable this falls back to
 /// <c>createWritable</c> for writes and <c>getFile()+slice()</c> for reads - still one open per CONTENT
 /// FILE rather than one per piece, so the layout wins there too, just by less.
 /// </para>
@@ -129,6 +130,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
     /// <summary>Files found on disk under the path older versions stored them at (see <see cref="LocateFilesAsync"/>).</summary>
     private readonly Dictionary<TorrentFileInfo, string> _storedPaths = new();
 
+    /// <param name="f">The file.</param>
     /// <param name="skip">Leading path segments to leave out.</param>
     private string ContentPath(TorrentFileInfo f, int skip)
     {
@@ -144,15 +146,23 @@ public sealed class AsyncFSFileStore : IJSChunkStore
     }
 
     /// <summary>
-    /// Checks that every content file the bitfield relies on is there, and clears the pieces of one that is not.
+    /// Checks that every content file the bitfield relies on is there and is no longer than it should be, and clears the pieces that
+    /// cannot be trusted. True when it cleared any.
     /// </summary>
     /// <remarks>
     /// Before 4.2.25 a multi-file torrent seeded here stored its files as "a.mp4" and looked for "Name/a.mp4" after a reload. Such a file is
     /// used where it is. The bitfield alone said 100% while every read failed, so peers connected to a seeder that never sent anything.
+    /// <para>
+    /// Before 4.2.27 Safari stored a piece that crosses files wrongly wherever there is no sync access handle (a page; Safari's shared workers have one):
+    /// given a view of a part of a buffer, its createWritable stream wrote the whole buffer (SpawnJS 3.0.20 hands it a copy). So the
+    /// first file got the whole piece at the place of its last part and is now TOO LONG, which nothing else makes it, and the next file got
+    /// the piece's first bytes at its start, over the beginning of the piece after it if that one was there already.
+    /// </para>
     /// </remarks>
-    private async Task LocateFilesAsync(bool[] bits)
+    private async Task<bool> LocateFilesAsync(bool[] bits)
     {
-        if (ChunkLength <= 0) return;
+        if (ChunkLength <= 0) return false;
+        bool cleared = false;
         foreach (var f in _files)
         {
             if (f.Length <= 0 || _storedPaths.ContainsKey(f)) continue;
@@ -163,13 +173,23 @@ public sealed class AsyncFSFileStore : IJSChunkStore
             if (!claimed) continue;
 
             var path = ContentPath(f, 0);
-            if (await _fs.FileExists(path).ConfigureAwait(false)) continue;
             var older = ContentPath(f, 1);
-            if (older != path && await _fs.FileExists(older).ConfigureAwait(false)) { _storedPaths[f] = older; continue; }
+            bool found = await _fs.FileExists(path).ConfigureAwait(false);
+            if (!found && older != path && await _fs.FileExists(older).ConfigureAwait(false)) { _storedPaths[f] = path = older; found = true; }
+            if (found)
+            {
+                using var stored = await _browserFs!.ReadFile(path).ConfigureAwait(false);
+                if (stored == null || stored.Size <= f.Length) continue;
+                Console.WriteLine($"[AsyncFSFileStore] {path} is {stored.Size} bytes and should be {f.Length} (a Safari file API bug), so pieces {last} and {last + 1} are fetched again.");
+                for (int i = last; i <= Math.Min(last + 1, bits.Length - 1); i++) { cleared |= bits[i]; bits[i] = false; }
+                continue; // writing piece `last` again gives the file its length back
+            }
 
             Console.WriteLine($"[AsyncFSFileStore] {path} is missing, so its pieces ({first} to {last}) are fetched again.");
             for (int i = first; i <= last; i++) bits[i] = false;
+            cleared = true;
         }
+        return cleared;
     }
 
     private async Task EnsureInitializedAsync()
@@ -250,6 +270,9 @@ public sealed class AsyncFSFileStore : IJSChunkStore
             _syncHandles[path] = sync;
             return sync;
         }
+        // Another tab has the file open. That passes; and a file that is locked can still be read with getFile().
+        catch (SpawnDev.SpawnJS.JSObjects.JSException ex) when (!create && IsLocked(ex)) { return null; }
+        catch (SpawnDev.SpawnJS.JSObjects.JSException ex) when (IsLocked(ex)) { throw new IOException($"{path} is open in another tab or worker.", ex); }
         catch (Exception ex)
         {
             // 🔴 SAY WHY, ONCE. The usual cause is not an error at all: createSyncAccessHandle() exists
@@ -257,10 +280,72 @@ public sealed class AsyncFSFileStore : IJSChunkStore
             // is exactly how that stayed invisible in AsyncFSChunkStore.
             _syncUnavailable = true;
             Console.WriteLine("[AsyncFSFileStore] sync access handles are unavailable here, falling back to "
-                + "createWritable/getFile per content file. createSyncAccessHandle() requires a DEDICATED "
+                + "a file worker or createWritable, and getFile. createSyncAccessHandle() requires a DEDICATED "
                 + "worker. Reason: " + ex.Message);
             return null;
         }
+    }
+
+    /// <summary>What createSyncAccessHandle() throws for a file that is open elsewhere; the second name is WebKit's.</summary>
+    internal static bool IsLocked(SpawnDev.SpawnJS.JSObjects.JSException ex) => ex.Name is "NoModificationAllowedError" or "InvalidStateError";
+
+    // ── In place, from a page ─────────────────────────────────────────────────
+
+    /// <summary>Content files open in SpawnJS's file worker. They are locked for others while they are, so only an unpack keeps them open.</summary>
+    private readonly Dictionary<string, OPFSFile> _placed = new();
+    private readonly SemaphoreSlim _placing = new(1, 1);
+    private bool _keepPlaced;
+    private static bool _placeUnavailable;
+
+    /// <summary>
+    /// Writes into a content file in place, from a scope that has no sync access handles itself. Nothing is copied, and the bytes are on the disk
+    /// and readable when it returns. False where no worker can be started (a shared worker in Chrome).
+    /// </summary>
+    private async Task<bool> WriteInPlaceAsync(TorrentFileInfo file, long fileOffset, Uint8Array data)
+    {
+        if (ForceWritableFallback || _placeUnavailable) return false;
+        var path = PathOf(file);
+        await _placing.WaitAsync().ConfigureAwait(false);       // a second open of a file is refused, also in one page
+        try
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    if (!_placed.TryGetValue(path, out var open))
+                    {
+                        var slash = path.LastIndexOf('/');
+                        using var dir = await _browserFs!.GetDirectoryHandle(path[..slash]).ConfigureAwait(false) ?? throw new IOException($"{path[..slash]} is missing");
+                        // At its final length, so an unwritten span reads as zeros at the right offset, as in GetSyncHandleAsync.
+                        _placed[path] = open = await OPFSFile.Open(dir, path[(slash + 1)..], file.Length).ConfigureAwait(false);
+                    }
+                    await open.Write(data, fileOffset).ConfigureAwait(false);
+                    await open.Flush().ConfigureAwait(false);
+                    return true;
+                }
+                catch (NotSupportedException ex)
+                {
+                    _placeUnavailable = true;
+                    Console.WriteLine($"[AsyncFSFileStore] no file worker here, so content files are written with createWritable: {ex.Message}");
+                    return false;
+                }
+                catch (SpawnDev.SpawnJS.JSObjects.JSException ex) when (IsLocked(ex)) { throw new IOException($"{path} is open in another tab or worker.", ex); }
+                catch (IOException) when (attempt == 0) { _placed.Clear(); }    // the worker has ended, and every open file with it
+            }
+        }
+        finally
+        {
+            if (!_keepPlaced) await ReleasePlacedAsync().ConfigureAwait(false);
+            _placing.Release();
+        }
+    }
+
+    /// <summary>Closes the files of <see cref="WriteInPlaceAsync"/>, which frees them for other tabs.</summary>
+    private async Task ReleasePlacedAsync()
+    {
+        foreach (var open in _placed.Values.ToList())
+            try { await open.CloseAsync().ConfigureAwait(false); } catch { /* its bytes are flushed; a worker that has ended holds no lock */ }
+        _placed.Clear();
     }
 
     /// <summary>Close the sync handle for one content file, releasing its exclusive lock.</summary>
@@ -315,7 +400,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         await PutUint8ArrayAsync(index, pieceUa, ct).ConfigureAwait(false);
     }
 
-    /// <summary>Fallback write from a JS buffer - no managed copy. See <see cref="WriteViaWritableAsync"/>.</summary>
+    /// <summary>Fallback write from a JS buffer - no managed copy.</summary>
     private async Task WriteViewViaWritableAsync(TorrentFileInfo file, long fileOffset, Uint8Array data)
     {
         var path = PathOf(file);
@@ -373,6 +458,11 @@ public sealed class AsyncFSFileStore : IJSChunkStore
     private async Task<FileSystemWritableFileStream> GetWritableAsync(TorrentFileInfo file, string path)
     {
         if (_writables.TryGetValue(path, out var open)) return open;
+        // WORKAROUND: https://bugs.webkit.org/show_bug.cgi?id=337393. In Safari every closed createWritable() leaves a file as big as the one
+        // written, which neither the page nor the user can remove (Lore, 2026-12-24: three updates of 1 MB in a file of 200 MB left 600 MB).
+        using (var dir = await _browserFs!.GetDirectoryHandle(path[..path.LastIndexOf('/')]).ConfigureAwait(false))
+            if (dir != null && OPFSFileWriter.UsesWorkerFor(dir))
+                throw new NotSupportedException("No file worker can be started here, and createWritable() would leave a copy of the whole file on the disk each time (WebKit bug 337393).");
         var handle = await _browserFs!.GetFileHandle(path).ConfigureAwait(false);
         if (handle == null)
         {
@@ -399,16 +489,28 @@ public sealed class AsyncFSFileStore : IJSChunkStore
     /// </summary>
     /// <remarks>
     /// ⚠️ Bits are set AFTER the closes, never before - see <see cref="WritesPerCommit"/>. A reader that
-    /// sees a bit must be able to read the bytes behind it.
+    /// sees a bit must be able to read the bytes behind it. A file that could not be closed does not have
+    /// the bytes, so its pieces are no longer claimed.
     /// </remarks>
     private async Task CommitWritablesAsync()
     {
+        bool failed = false;
         if (_writables.Count > 0)
         {
             foreach (var kv in _writables)
             {
-                try { await kv.Value.Close().ConfigureAwait(false); }
-                catch (Exception ex) { Console.WriteLine($"[filestore] closing {kv.Key} failed: {ex.Message}"); }
+                try
+                {
+                    if (TestFailClose) throw new IOException("[test] close failed");
+                    await kv.Value.Close().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // Nothing of what was written since the last commit is in the file, for example because the disk is full.
+                    failed = true;
+                    _lengthEstablished.Remove(kv.Key);
+                    Console.WriteLine($"[filestore] closing {kv.Key} failed, so {_pendingPieces.Count} piece(s) are not stored: {ex.Message}");
+                }
                 finally { kv.Value.Dispose(); }
             }
             _writables.Clear();
@@ -416,7 +518,11 @@ public sealed class AsyncFSFileStore : IJSChunkStore
             foreach (var path in _blobCache.Keys.ToList()) DropBlob(path);
         }
         _writesSinceCommit = 0;
-        foreach (var index in _pendingPieces) MarkStored(index);
+        foreach (var index in _pendingPieces)
+        {
+            if (!failed) MarkStored(index);
+            else if (_bitfield[index]) { _bitfield[index] = false; _bitfieldDirty = true; PiecesStored--; }
+        }
         _pendingPieces.Clear();
         // WriteBitfieldFileAsync, not SaveBitfieldAsync - that one calls back into here.
         if (_bitfieldDirty) await WriteBitfieldFileAsync().ConfigureAwait(false);
@@ -456,7 +562,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
                 sync.Write(view, new FileSystemSyncReadWriteOptions { At = fileOffset });
                 sync.Flush();
             }
-            else
+            else if (!await WriteInPlaceAsync(file, fileOffset, view).ConfigureAwait(false))
             {
                 await WriteViewViaWritableAsync(file, fileOffset, view).ConfigureAwait(false);
             }
@@ -597,6 +703,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         // batched (the expensive part is the OPEN, which copies the whole file) without a reader ever being
         // told "yes" by the bitfield and then handed nothing.
         if (_pendingPieces.Contains(index)) await CommitWritablesAsync().ConfigureAwait(false);
+        if (!_bitfield[index]) return null;     // the commit failed
 
         var (pieceOffset, pieceLength) = PieceRange(index);
         if (offset >= pieceLength) return null;
@@ -721,6 +828,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         await EnsureInitializedAsync().ConfigureAwait(false);
         if (index < 0 || index >= _bitfield.Length || !_bitfield[index]) return;
         _bitfield[index] = false;
+        _pendingPieces.Remove(index);       // else the commit in the next line claims it again
         _bitfieldDirty = true;
         await SaveBitfieldAsync().ConfigureAwait(false);
     }
@@ -730,6 +838,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
     {
         foreach (var path in _syncHandles.Keys.ToList()) CloseSyncHandle(path);
         foreach (var path in _blobCache.Keys.ToList()) DropBlob(path);
+        await ReleasePlacedAsync().ConfigureAwait(false);
         try { if (await _fs.DirectoryExists(_basePath).ConfigureAwait(false)) await _fs.Remove(_basePath, recursive: true).ConfigureAwait(false); }
         catch { }
         _storedPaths.Clear();
@@ -763,8 +872,10 @@ public sealed class AsyncFSFileStore : IJSChunkStore
                 if (b >= packed.Length) break;
                 bits[i] = (packed[b] & (1 << (7 - (i & 7)))) != 0;
             }
-            await LocateFilesAsync(bits).ConfigureAwait(false);
+            bool cleared = await LocateFilesAsync(bits).ConfigureAwait(false);
             _bitfield = bits;
+            // Saved before anything is written: the first write corrects the file's length, and with it goes the sign that these were bad.
+            if (cleared) await WriteBitfieldFileAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -798,6 +909,9 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         await WriteBitfieldFileAsync().ConfigureAwait(false);
     }
 
+    /// <summary>Reads the bitfield again, unless this store has changes of its own: another tab may have unpacked the torrent.</summary>
+    internal Task ReloadBitfieldAsync() => _bitfieldDirty || _pendingPieces.Count > 0 ? Task.CompletedTask : LoadBitfieldAsync();
+
     /// <summary>Writes the bitfield file itself. Assumes content bytes are already committed.</summary>
     private async Task WriteBitfieldFileAsync()
     {
@@ -818,6 +932,15 @@ public sealed class AsyncFSFileStore : IJSChunkStore
                 + "torrent will re-download on the next load.");
         }
     }
+
+    /// <summary>Fault injection for tests: closing a writable fails, as it does on a full disk.</summary>
+    internal static bool TestFailClose;
+
+    /// <summary>Whether the bitfield read by <see cref="LoadBitfieldAsync"/>, or changed since, claims the piece. Touches no file.</summary>
+    internal bool Holds(int index) => index >= 0 && index < _bitfield.Length && _bitfield[index];
+
+    /// <summary>Whether it claims every piece.</summary>
+    internal bool HoldsAll => _bitfield.Length > 0 && !_bitfield.Contains(false);
 
     /// <summary>Whether this store holds the piece. Metadata only - reads the bitfield, not the bytes.</summary>
     public async Task<bool> PieceExistsAsync(int index, CancellationToken ct = default)
@@ -870,6 +993,8 @@ public sealed class AsyncFSFileStore : IJSChunkStore
 
         int copied = 0;
         bool covered = true;
+        var written = new List<int>();
+        _keepPlaced = true;
         try
         {
             for (int i = 0; i < pieceCount && i < _bitfield.Length; i++)
@@ -881,7 +1006,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
                 using var ua = await source.GetUint8ArrayAsync(i, ct).ConfigureAwait(false);
                 if (ua == null) { covered = false; continue; } // source lost it - leave the bit clear
                 await PutUint8ArrayAsync(i, ua, ct).ConfigureAwait(false);
-                if (!_bitfield[i]) covered = false;            // the write did not take
+                written.Add(i);
                 copied++;
                 progress?.Invoke(copied, pieceCount);
             }
@@ -893,9 +1018,14 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         }
         finally
         {
+            _keepPlaced = false;
+            await _placing.WaitAsync().ConfigureAwait(false);
+            try { await ReleasePlacedAsync().ConfigureAwait(false); } finally { _placing.Release(); }
             // Even on cancellation, persist what really landed - those pieces are on disk either way.
             await SaveBitfieldAsync().ConfigureAwait(false);
         }
+        // Asked after the last commit: a write that did not take, or a file that could not be closed, has cleared its bits.
+        if (written.Any(i => !_bitfield[i])) covered = false;
         return (copied, covered);
     }
 
@@ -906,6 +1036,7 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         // is what makes it both.
         try { await CommitWritablesAsync().ConfigureAwait(false); }
         catch (Exception ex) { Console.WriteLine($"[filestore] final commit failed: {ex.Message}"); }
+        await ReleasePlacedAsync().ConfigureAwait(false);
         if (_bitfieldDirty) await SaveBitfieldAsync().ConfigureAwait(false);
         foreach (var path in _syncHandles.Keys.ToList()) CloseSyncHandle(path);
         foreach (var path in _blobCache.Keys.ToList()) DropBlob(path);

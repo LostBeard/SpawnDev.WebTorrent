@@ -104,9 +104,11 @@ public class AsyncFSChunkStore : IJSChunkStore
             }
             return sync;
         }
+        // Another tab has this piece open. That says nothing about the others, and getFile() can read it.
+        catch (SpawnDev.SpawnJS.JSObjects.JSException ex) when (AsyncFSFileStore.IsLocked(ex)) { return null; }
         catch (Exception ex)
         {
-            // Not a dedicated worker, the file is locked, or the browser lacks it. Fall back permanently
+            // Not a dedicated worker, or the browser lacks it. Fall back permanently
             // rather than paying a failed open on every read.
             //
             // 🔴 AND SAY SO, ONCE. This used to swallow the reason entirely, which made the single most

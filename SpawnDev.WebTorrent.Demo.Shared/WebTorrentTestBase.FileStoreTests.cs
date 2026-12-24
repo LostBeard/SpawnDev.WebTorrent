@@ -239,6 +239,59 @@ public abstract partial class WebTorrentTestBase
         finally { await reopened.DisposeAsync(); await DropStoreDir(basePath); }
     }
 
+    /// <summary>
+    /// Files that Safari stored wrongly before 4.2.27 are recognised and only the pieces they spoiled are fetched again.
+    /// </summary>
+    /// <remarks>
+    /// Safari's createWritable stream wrote the WHOLE buffer under a view of a part of it (Lore and Data, 2026-12-24). The files are put
+    /// here as Safari left them: piece 1 crosses from a.bin into b.bin, so all of it is at its place in a.bin, which makes that file too long,
+    /// and all of it is at the start of b.bin, over the beginning of piece 2.
+    /// </remarks>
+    [TestMethod]
+    public async Task FileStore_WrongFilesFromSafari_SpoiledPiecesFetchedAgain()
+    {
+        if (!OperatingSystem.IsBrowser())
+            throw new UnsupportedTestException("AsyncFSFileStore is an OPFS store (browser only)");
+
+        const long aLen = FsPiece + 8000, bLen = FsPiece * 3, total = aLen + bLen;
+        var (store, files, basePath) = MakeFileStore("safari", ("pack/a.bin", aLen), ("pack/b.bin", bLen));
+        var fs = Client.AsyncFileSystem!;
+        int pieces = (int)((total + FsPiece - 1) / FsPiece);
+        var written = Enumerable.Range(0, pieces).Select(p => MakeDeterministicData((int)Math.Min(FsPiece, total - (long)p * FsPiece), seed: 1100 + p)).ToArray();
+        try
+        {
+            try
+            {
+                for (int p = 0; p < pieces; p++) await store.PutAsync(p, written[p]);
+                await store.SaveBitfieldAsync();
+            }
+            finally { await store.DisposeAsync(); }
+            string a = $"{basePath}/files/pack/a.bin", b = $"{basePath}/files/pack/b.bin";
+            byte[] goodA = (await fs.ReadBytes(a))!, goodB = (await fs.ReadBytes(b))!;
+            await fs.Write(a, goodA[..FsPiece].Concat(written[1]).ToArray());
+            await fs.Write(b, written[1].Concat(goodB[FsPiece..]).ToArray());
+
+            await using (var reopened = new AsyncFSFileStore(fs, basePath, FsPiece, files, total))
+            {
+                for (int p = 0; p < pieces; p++)
+                {
+                    bool spoiled = p is 1 or 2;
+                    if (await reopened.PieceExistsAsync(p) == spoiled) throw new Exception($"piece {p} is {(spoiled ? "still claimed, and its bytes are wrong" : "no longer claimed, and its bytes are right")}");
+                    if (!spoiled && !(await reopened.GetAsync(p))!.SequenceEqual(written[p])) throw new Exception($"piece {p} did not read back as written");
+                }
+                await reopened.PutAsync(1, written[1]);
+                await reopened.PutAsync(2, written[2]);
+                await reopened.SaveBitfieldAsync();
+            }
+            if (!(await fs.ReadBytes(a))!.SequenceEqual(goodA)) throw new Exception("a.bin is not right again after its piece was stored again");
+            if (!(await fs.ReadBytes(b))!.SequenceEqual(goodB)) throw new Exception("b.bin is not right again after its pieces were stored again");
+            await using var third = new AsyncFSFileStore(fs, basePath, FsPiece, files, total);
+            for (int p = 0; p < pieces; p++)
+                if (!await third.PieceExistsAsync(p)) throw new Exception($"piece {p} is not claimed although the files are right again");
+        }
+        finally { await DropStoreDir(basePath); }
+    }
+
     /// <summary>A store built on a non-browser filesystem refuses, rather than truncating files.</summary>
     /// <remarks>
     /// <para>

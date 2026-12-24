@@ -31,6 +31,10 @@ public class WebSocketTracker : IAsyncDisposable
     // underlying socket).
     // ========================
     private static readonly ConcurrentDictionary<string, WebSocketTracker> _pool = new();
+    private static readonly object _poolLock = new();
+    private readonly string _poolKey;
+    private int _users;          // torrents that hold it (Acquire / ReleaseAsync)
+    private bool _callerOwned;   // handed out by GetOrCreate: whoever asked for it disposes it
 
     /// <summary>Dispose and drop every pooled tracker client. Also clears the
     /// underlying <see cref="TrackerSignalingClient"/> pool.</summary>
@@ -46,19 +50,56 @@ public class WebSocketTracker : IAsyncDisposable
     /// Get or create a shared <see cref="WebSocketTracker"/> for the given URL and
     /// peer id. The first call with a given (url, peerId) pair wins - subsequent
     /// calls return the cached instance, and the <paramref name="createPeerFunc"/>
-    /// from later calls is ignored (matches pre-3.1.0 behaviour).
+    /// from later calls is ignored (matches pre-3.1.0 behaviour). It stays connected until <see cref="DisposeAsync"/> or
+    /// <see cref="ClearPool"/>; the ones a client's torrents use close with the last torrent that uses them.
     /// </summary>
     public static WebSocketTracker GetOrCreate(string announceUrl, byte[] peerId, Func<bool, SimplePeer> createPeerFunc)
     {
-        var key = announceUrl + ":" + Convert.ToHexString(peerId);
-        while (true)
+        lock (_poolLock)
         {
-            if (_pool.TryGetValue(key, out var existing) && !existing.Destroyed)
-                return existing;
-            var created = new WebSocketTracker(announceUrl, peerId, createPeerFunc);
-            if (_pool.TryAdd(key, created)) return created;
-            _ = created.DisposeAsync();
+            var tracker = Take(announceUrl, peerId, createPeerFunc);
+            tracker._callerOwned = true;
+            return tracker;
         }
+    }
+
+    /// <summary>For one torrent, which gives it back with <see cref="ReleaseAsync"/>.</summary>
+    internal static WebSocketTracker Acquire(string announceUrl, byte[] peerId, Func<bool, SimplePeer> createPeerFunc)
+    {
+        lock (_poolLock)
+        {
+            var tracker = Take(announceUrl, peerId, createPeerFunc);
+            tracker._users++;
+            return tracker;
+        }
+    }
+
+    /// <summary>
+    /// The torrent is done with this tracker. The last one closes the socket, as the JS bittorrent-tracker client does. Up to 4.2.26 nothing
+    /// did: every client that ended left its tracker sockets open, reconnecting when they dropped, for as long as the page or process lived.
+    /// </summary>
+    internal ValueTask ReleaseAsync()
+    {
+        lock (_poolLock)
+        {
+            if (--_users > 0 || _callerOwned) return ValueTask.CompletedTask;
+            _pool.TryRemove(new KeyValuePair<string, WebSocketTracker>(_poolKey, this));
+        }
+        return DisposeAsync();
+    }
+
+    private static string PoolKey(string announceUrl, byte[] peerId) => announceUrl + ":" + Convert.ToHexString(peerId);
+
+    /// <summary>The live tracker of this peer in the pool, or null (tests).</summary>
+    internal static WebSocketTracker? Find(string announceUrl, byte[] peerId)
+        => _pool.TryGetValue(PoolKey(announceUrl, peerId), out var t) && !t.Destroyed ? t : null;
+
+    // Under _poolLock.
+    private static WebSocketTracker Take(string announceUrl, byte[] peerId, Func<bool, SimplePeer> createPeerFunc)
+    {
+        var key = PoolKey(announceUrl, peerId);
+        if (_pool.TryGetValue(key, out var existing) && !existing.Destroyed) return existing;
+        return _pool[key] = new WebSocketTracker(announceUrl, peerId, createPeerFunc);
     }
 
     // ========================
@@ -156,6 +197,7 @@ public class WebSocketTracker : IAsyncDisposable
     private WebSocketTracker(string announceUrl, byte[] peerId, Func<bool, SimplePeer> createPeerFunc)
     {
         _defaultFactory = createPeerFunc;
+        _poolKey = PoolKey(announceUrl, peerId);
         _ownId = Convert.ToHexString(peerId).ToLowerInvariant();
         _signal = TrackerSignalingClient.GetOrCreate(announceUrl, peerId);
 
@@ -254,6 +296,7 @@ public class WebSocketTracker : IAsyncDisposable
     // ========================
     public async ValueTask DisposeAsync()
     {
+        _pool.TryRemove(new KeyValuePair<string, WebSocketTracker>(_poolKey, this));
         foreach (var h in _handlers.Values) h.DisposePending();
         _handlers.Clear();
         await _signal.DisposeAsync().ConfigureAwait(false);
@@ -329,12 +372,13 @@ public class WebSocketTracker : IAsyncDisposable
         public void DisposePending()
         {
             _closed = true;
-            foreach (var (_, entry) in _pendingOffers)
+            // One by one, no Clear: an offer added meanwhile is either taken here or closed by GenerateOneAsync, never dropped open.
+            foreach (var id in _pendingOffers.Keys)
             {
+                if (!_pendingOffers.TryRemove(id, out var entry)) continue;
                 entry.timer?.Dispose();
                 _ = entry.peer.DisposeAsync();
             }
-            _pendingOffers.Clear();
         }
 
         public async Task<IReadOnlyList<SignalingOffer>> CreateOffersAsync(int count, CancellationToken ct)
@@ -384,6 +428,13 @@ public class WebSocketTracker : IAsyncDisposable
                 }, (_pendingOffers, offerIdHex), OfferTimeout, Timeout.Infinite);
 
                 _pendingOffers[offerIdHex] = (peer, offerTimer);
+                // Unsubscribed while this offer was being made: DisposePending has been, so it would stay open until its timer.
+                if (_closed && _pendingOffers.TryRemove(offerIdHex, out _))
+                {
+                    offerTimer.Dispose();
+                    await peer.DisposeAsync().ConfigureAwait(false);
+                    return null;
+                }
                 return new SignalingOffer(offerIdBytes, signal.Sdp);
             }
             catch (OperationCanceledException)

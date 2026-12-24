@@ -117,7 +117,7 @@ public class WebTorrentClient : IAsyncDisposable
     /// </remarks>
     public async Task<SpawnDev.RTC.RTCIceServerConfig[]> GetIceServerConfigsAsync()
     {
-        bool HaveAny() => _turnTrackers.Keys.Any(t => t.TurnCredentials != null);
+        bool HaveAny() => _turnTrackers.Keys.Any(t => !t.Destroyed && t.TurnCredentials != null);
         if (!HaveAny())
         {
             var remaining = _turnTrackers.Keys.Select(t => t.TurnCredentialsRequest)

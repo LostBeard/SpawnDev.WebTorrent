@@ -117,8 +117,8 @@ public class Discovery : IAsyncDisposable
 
             if (url.StartsWith("wss://") || url.StartsWith("ws://"))
             {
-                // Use shared tracker pool - one WebSocket per URL across all torrents
-                var tracker = WebSocketTracker.GetOrCreate(url, peerId, createPeerFunc);
+                // Use shared tracker pool - one WebSocket per URL across all torrents, given back in DisposeAsync
+                var tracker = WebSocketTracker.Acquire(url, peerId, createPeerFunc);
                 // Subscribe this torrent's handlers to the shared connection
                 tracker.Subscribe(infoHash,
                     onPeer: (peer) => OnWebRtcPeer?.Invoke(peer),
@@ -310,6 +310,9 @@ public class Discovery : IAsyncDisposable
         foreach (var (tracker, handler) in _announceHandlers)
             tracker.OnAnnounce -= handler;
         _announceHandlers.Clear();
+        // The last torrent on a tracker closes its socket. Waited for (briefly: a tracker may never answer the close), so a client that adds
+        // the torrent again is not on the tracker twice under one peer id.
+        await Task.WhenAny(Task.WhenAll(_wsTrackers.Select(t => t.ReleaseAsync().AsTask())), Task.Delay(2000)).ConfigureAwait(false);
         foreach (var t in _httpTrackers)
             await t.DisposeAsync();
         foreach (var t in _udpTrackers)

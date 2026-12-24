@@ -112,6 +112,14 @@ public class RtcPeer : SimplePeer
         _iceTransportPolicy = iceTransportPolicy;
     }
 
+    // The connections this process made are numbered, and the open ones listed, offers nobody has taken yet included (tests). Chrome refuses a
+    // page more than 500, and counts a closed one until it is garbage collected.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<long, byte> _open = new();
+    private static long _lastNumber;
+    private long _number;
+    internal static long LastNumber => Interlocked.Read(ref _lastNumber);
+    internal static int OpenSince(long number) => _open.Keys.Count(n => n > number);
+
     public override async Task InitAsync()
     {
         var config = new RTCPeerConnectionConfig
@@ -120,7 +128,11 @@ public class RtcPeer : SimplePeer
             IceTransportPolicy = _iceTransportPolicy,
         };
 
+        // Disposed while the ICE servers were being fetched: nobody would close a connection made now.
+        if (Destroyed) throw new OperationCanceledException("The peer was disposed.");
         _pc = RTCPeerConnectionFactory.Create(config);
+        _number = Interlocked.Increment(ref _lastNumber);
+        _open.TryAdd(_number, 0);
         _openTcs = new TaskCompletionSource<bool>();
 
         if (WebTorrentClient.VerboseLogging)
@@ -653,6 +665,7 @@ public class RtcPeer : SimplePeer
         if (Destroyed) return ValueTask.CompletedTask;
         Destroyed = true;
 
+        _open.TryRemove(_number, out _);
         _dc?.Dispose();
         _pc?.Close();
         _pc?.Dispose();

@@ -18,6 +18,9 @@
   and downloaded the torrent again.
 - When a content file could not be finished, for example on a full disk, the piece files were removed all the same. They stay now.
 - In a worker, a file that another tab had open made the store give up fast file access until the page was reloaded.
+- **Tracker connections close with the last torrent that uses them.** Every client that ended left its WebSocket to each tracker open, and
+  reconnecting, for as long as the page or process lived. `WebSocketTracker.GetOrCreate` after a dispose no longer hangs.
+- A torrent or client that was removed while its connection offers were being made left them open for another 50 seconds.
 - SpawnDev.SpawnJS 3.0.14 -> 3.0.22.
 
 ## 4.2.26 - no more stalls from a desktop seeder; two connections per peer, not one per tracker

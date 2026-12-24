@@ -155,6 +155,16 @@ public abstract partial class WebTorrentTestBase
     [TestMethod(Timeout = 180000, RetryCount = 1)]
     public async Task Torrent_PeerFoundThroughTwoTrackers_HasAtMostTwoConnections()
     {
+        // The retry's failure hides the first one, and once (2026-12-24) no connection came about for 60 s: say what is known of both.
+        try { await PeerFoundThroughTwoTrackers(); _twoTrackersFailed = null; }
+        catch (Exception ex) when (_twoTrackersFailed == null) { _twoTrackersFailed = ex.Message; throw; }
+        catch (Exception ex) { throw new Exception($"{ex.Message} || first attempt: {_twoTrackersFailed}", ex); }
+    }
+    private static string? _twoTrackersFailed;
+
+    private async Task PeerFoundThroughTwoTrackers()
+    {
+        var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
         // The hub and the ServerApp PlaywrightMultiTest runs.
         var trackers = new[] { "wss://hub.spawndev.com:44365/announce", "ws://localhost:5561/announce" };
         var results = new List<string>();
@@ -184,9 +194,13 @@ public abstract partial class WebTorrentTestBase
                 leech = leechClient.Add(bytes);
                 seed = await seeding;
             }
+            foreach (var (who, t) in new[] { ("seed", seed), ("leech", leech) }) t.OnWarning += w => warnings.Enqueue($"{who}: {w}");
             var sw = System.Diagnostics.Stopwatch.StartNew();
+            int openAtStart = RtcPeer.OpenSince(0);
             while (!leech.Done && sw.Elapsed < TimeSpan.FromSeconds(30)) await Task.Delay(50);
-            if (!leech.Done) throw new Exception($"round {round}: not done after 30 s (connections tried: seed {seed.PeersConnected}, leech {leech.PeersConnected})");
+            if (!leech.Done) throw new Exception($"round {round}: not done after 30 s (offers and answers made: seed {seed.PeersAttempted}, leech {leech.PeersAttempted}; connections tried: seed {seed.PeersConnected}, "
+                + $"leech {leech.PeersConnected}; open in this process: {openAtStart} at the start, {RtcPeer.OpenSince(0)} now, {RtcPeer.LastNumber} made so far; drops: {string.Join(" | ", Peer.RecentDrops)}; warnings: {string.Join(" | ", warnings.TakeLast(8))}; "
+                + $"before: {string.Join("; ", results)})");
             var doneAt = sw.Elapsed.TotalSeconds;
             // More announces bring more offers through both trackers.
             for (int i = 0; i < 2; i++) { await Task.WhenAll(seed.AnnounceNowAsync(), leech.AnnounceNowAsync()); await Task.Delay(3000); }
@@ -197,6 +211,55 @@ public abstract partial class WebTorrentTestBase
         var report = string.Join("; ", results);
         Console.WriteLine(report);
         if (over) throw new Exception($"one peer, one or two connections expected on each side: {report}");
+    }
+
+    /// <summary>
+    /// A client that ends while its offers are still being made closes them too. They used to stay open for another 50 s, and a page can only
+    /// have so many connections.
+    /// </summary>
+    [TestMethod(Timeout = 60000)]
+    public async Task Client_DisposedWhileMakingOffers_ClosesThem()
+    {
+        var options = new TorrentCreatorOptions { Trackers = new[] { "ws://localhost:5561/announce" } };
+        long before = RtcPeer.LastNumber;
+        await using (var client = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() }))
+        {
+            await client.SeedAsync("offers.bin", RandomNumberGenerator.GetBytes(40_000), options);
+            for (int i = 0; i < 2000 && RtcPeer.LastNumber == before; i++) await Task.Delay(5);
+        }
+        if (RtcPeer.LastNumber == before) throw new Exception("fixture: no offer was being made in 10 s");
+        for (int i = 0; i < 100 && RtcPeer.OpenSince(before) > 0; i++) await Task.Delay(100);
+        if (RtcPeer.OpenSince(before) is var open && open > 0) throw new Exception($"{open} of {RtcPeer.LastNumber - before} connections are still open 10 s after the client was disposed");
+    }
+
+    /// <summary>
+    /// The torrents of a client share one socket per tracker, and it closes with the last of them (as in the JS client). Every client that ended
+    /// used to leave its tracker sockets open for as long as the page or process lived.
+    /// </summary>
+    [TestMethod(Timeout = 60000)]
+    public async Task Tracker_ClosesWithTheLastTorrentOfTheClient()
+    {
+        const string url = "ws://localhost:5561/announce";
+        var options = new TorrentCreatorOptions { Trackers = new[] { url } };
+        await using var client = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
+        var id = client.PeerIdBuffer;
+        async Task<WebSocketTracker> Connected(string when)
+        {
+            for (int i = 0; i < 200 && WebSocketTracker.Find(url, id) is not { Connected: true }; i++) await Task.Delay(50);
+            return WebSocketTracker.Find(url, id) is { Connected: true } t ? t : throw new Exception($"{when}: not connected to the tracker after 10 s");
+        }
+        var one = await client.SeedAsync("one.bin", RandomNumberGenerator.GetBytes(20_000), options);
+        var two = await client.SeedAsync("two.bin", RandomNumberGenerator.GetBytes(20_000), options);
+        var tracker = await Connected("two torrents");
+        await client.RemoveAsync(one);
+        if (tracker.Destroyed || !tracker.Connected) throw new Exception("removing one of two torrents closed the tracker the other one uses");
+        await client.RemoveAsync(two);
+        if (!tracker.Destroyed || WebSocketTracker.Find(url, id) != null) throw new Exception("the tracker is still open after the last torrent was removed");
+        await client.SeedAsync("three.bin", RandomNumberGenerator.GetBytes(20_000), options);
+        var again = await Connected("a torrent added later");
+        if (ReferenceEquals(again, tracker)) throw new Exception("the closed tracker was handed out again");
+        await client.DisposeAsync();
+        if (!again.Destroyed || WebSocketTracker.Find(url, id) != null) throw new Exception("the tracker is still open after the client was disposed");
     }
 
     /// <summary>The rules of <see cref="PeerConnectGate"/>, without a network: who waits, who goes ahead, and when a waiting one may go.</summary>

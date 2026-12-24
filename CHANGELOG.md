@@ -21,7 +21,10 @@
 - **Tracker connections close with the last torrent that uses them.** Every client that ended left its WebSocket to each tracker open, and
   reconnecting, for as long as the page or process lived. `WebSocketTracker.GetOrCreate` after a dispose no longer hangs.
 - A torrent or client that was removed while its connection offers were being made left them open for another 50 seconds.
-- SpawnDev.SpawnJS 3.0.14 -> 3.0.22.
+- **A page that stayed open could not connect to new peers any more after 500 connections**, closed ones and unanswered offers included:
+  five for every announce to every tracker. With two trackers and one torrent that could happen within two hours. SpawnDev.RTC 2.5.21
+  lets go of closed connections. It also takes the desktop WebRTC code, about 10 MB before compression, out of a published browser app.
+- SpawnDev.SpawnJS 3.0.14 -> 3.0.22, SpawnDev.RTC 2.5.20 -> 2.5.21.
 
 ## 4.2.26 - no more stalls from a desktop seeder; two connections per peer, not one per tracker
 

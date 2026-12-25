@@ -169,11 +169,8 @@ public static class TorrentCreator
     /// HuggingFace-style multi-file model torrents where individual shards can be
     /// multi-GB each.
     ///
-    /// V2-only (no hybrid): hybrid multi-file requires deterministic pad-file alignment
-    /// across the v1 flat-concatenation and v2 per-file Merkle paths. Two-pass friction
-    /// for streams (know each file length before you start hashing the next one) makes
-    /// that a separate feature; for now, streaming is v2-only, which is sufficient for
-    /// the HF use case where we have no v1 interop requirement.
+    /// Makes v2 torrents, and hybrid ones with <see cref="TorrentCreatorOptions.Hybrid"/>. For v1 alone use
+    /// <see cref="CreateFromMultipleFiles"/>. Each stream must give exactly the length stated for it.
     /// </summary>
     public static async Task<(byte[] torrentBytes, TorrentMetadata metadata)> CreateFromMultipleStreamsAsync(
         string torrentName,
@@ -449,25 +446,25 @@ public static class TorrentCreator
         return BuildTorrent(torrentName, totalLength, pieceLength, pieces.Select(p => p.V1!).ToList(), options, torrentFiles);
     }
 
-    /// <summary>Assemble the .torrent bytes + metadata (v1 info dict, SHA-1 infohash) from already-computed
-    /// piece hashes. Reused by Lazy-Hash finalization so a lazily-built torrent gets a byte-identical infohash to
-    /// an eager <see cref="CreateFromStreamAsync"/> of the same bytes (same assembler, same inputs).</summary>
     /// <summary>
     /// The order a BEP 52 file tree is walked in: folder by folder, names compared as bytes. Not the order of the whole path as one string:
     /// "data/x" comes before "data-1" in the tree, and after it as a string.
     /// </summary>
-    private static readonly Comparer<string> FileTreeOrder = Comparer<string>.Create((x, y) =>
+    internal static readonly Comparer<string> FileTreeOrder = Comparer<string>.Create((x, y) =>
     {
         var a = x.Split('/', '\\');
         var b = y.Split('/', '\\');
         for (int i = 0; i < a.Length && i < b.Length; i++)
         {
-            int c = string.CompareOrdinal(a[i], b[i]);
+            int c = BencodeEncoder.ByteOrder.Compare(a[i], b[i]);
             if (c != 0) return c;
         }
         return a.Length - b.Length;
     });
 
+    /// <summary>Assemble the .torrent bytes + metadata (v1 info dict, SHA-1 infohash) from already-computed
+    /// piece hashes. Reused by Lazy-Hash finalization so a lazily-built torrent gets a byte-identical infohash to
+    /// an eager <see cref="CreateFromStreamAsync"/> of the same bytes (same assembler, same inputs).</summary>
     internal static (byte[] torrentBytes, TorrentMetadata metadata) BuildTorrent(
         string name, long totalLength, int pieceLength, List<byte[]> pieceHashes,
         TorrentCreatorOptions options, TorrentFileInfo[] files)
@@ -847,7 +844,7 @@ public static class TorrentCreator
     /// Sort piece-layer entries by key bytes per BEP 52 (dict keys must be sorted as raw
     /// byte strings on the wire). Stable across calls for a given input.
     /// </summary>
-    private static List<(byte[] key, byte[] value)> SortPieceLayers(IEnumerable<(byte[] key, byte[] value)> entries)
+    internal static List<(byte[] key, byte[] value)> SortPieceLayers(IEnumerable<(byte[] key, byte[] value)> entries)
     {
         var list = entries.ToList();
         list.Sort((a, b) => CompareBytes(a.key, b.key));
@@ -1191,8 +1188,7 @@ public static class TorrentCreator
             if (filePieceLayers[i].Length > 0)
             {
                 var concat = ConcatPieceLayerHashes(filePieceLayers[i]);
-                layersCollector.Add((fileRoots[i], concat));
-                pieceLayersMap[fileRoots[i]] = concat;
+                if (pieceLayersMap.TryAdd(fileRoots[i], concat)) layersCollector.Add((fileRoots[i], concat)); // files with the same content share one entry
             }
         }
         var sortedLayers = SortPieceLayers(layersCollector);
@@ -1238,6 +1234,7 @@ public static class TorrentCreator
             FileRoots = fileRoots,
             PieceLayers = pieceLayersMap,
             Files = torrentFiles,
+            V1Length = paddedOffset,
             AnnounceUrls = options.Trackers,
             UrlList = options.WebSeeds,
             CreatedBy = options.CreatedBy,
@@ -1268,10 +1265,8 @@ public static class TorrentCreator
     /// file tree reflecting the input paths' directory structure, one Merkle tree per file,
     /// and a piece layers dict keyed on per-file root hashes (sorted per BEP 52).
     ///
-    /// This method does NOT perform per-file piece alignment - pieces are computed
-    /// independently per file, so the v2 torrent is NOT safe to mix with a v1 interpretation
-    /// of the same content (pieces would not line up). Pure-v2 consumers are fine; hybrid
-    /// v1+v2 torrents are a Phase 2b feature requiring explicit alignment padding.
+    /// Every file begins on a piece boundary, so its pieces are hashed on their own. For a torrent v1 clients can use too, see
+    /// <see cref="BuildHybridMultiFile"/>.
     /// </summary>
     private static (byte[] torrentBytes, TorrentMetadata metadata) BuildV2MultiFile(
         string torrentName, (string path, byte[] data)[] files, TorrentCreatorOptions options)
@@ -1346,8 +1341,7 @@ public static class TorrentCreator
             if (filePieceLayers[i].Length > 0)
             {
                 var concat = ConcatPieceLayerHashes(filePieceLayers[i]);
-                layersCollector.Add((fileRoots[i], concat));
-                pieceLayersMap[fileRoots[i]] = concat;
+                if (pieceLayersMap.TryAdd(fileRoots[i], concat)) layersCollector.Add((fileRoots[i], concat)); // files with the same content share one entry
             }
         }
         var sortedLayers = SortPieceLayers(layersCollector);
@@ -1469,14 +1463,9 @@ public static class TorrentCreator
             if (current.ContainsKey(leafName))
                 throw new ArgumentException($"Duplicate file path '{path}' (or path component collides with existing directory).", nameof(files));
 
-            current[leafName] = new Dictionary<string, object>
-            {
-                [""] = new Dictionary<string, object>
-                {
-                    ["length"] = files[i].length,
-                    ["pieces root"] = fileRoots[i],
-                }
-            };
+            var file = new Dictionary<string, object> { ["length"] = files[i].length };
+            if (files[i].length > 0) file["pieces root"] = fileRoots[i]; // BEP 52: an empty file has none
+            current[leafName] = new Dictionary<string, object> { [""] = file };
         }
 
         return root;

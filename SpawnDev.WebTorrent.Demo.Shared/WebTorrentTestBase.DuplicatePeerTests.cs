@@ -247,12 +247,12 @@ public abstract partial class WebTorrentTestBase
         var alone = await client.SeedAsync("alone.bin", RandomNumberGenerator.GetBytes(20_000), options);
         for (int i = 0; i < 200 && alone.TrackerStats.Count == 0; i++) await Task.Delay(50);
         if (alone.TrackerStats.Count == 0) throw new Exception("fixture: no answer from the tracker in 10 s");
-        // A torrent may announce twice at the start (when it is added and when the tracker connects), before anything is known: let that end.
+        // The first announce waits for the tracker to connect. It used to go out twice then.
         int first = -1;
         for (int i = 0; i < 20 && first != alone.PeersAttempted; i++) { first = alone.PeersAttempted; await Task.Delay(1000); }
         await alone.AnnounceNowAsync();
         int again = alone.PeersAttempted - first;
-        if (first < 5 || again != 1) throw new Exception($"alone in the swarm: {first} offers at the start (expected 5 or more: nothing is known yet), {again} with the next announce (expected 1)");
+        if (first != 5 || again != 1) throw new Exception($"alone in the swarm: {first} offers at the start (expected 5: nothing is known yet), {again} with the next announce (expected 1)");
 
         // Now with somebody there. Two connections to one peer are all there can be, so another announce again needs no more than the one.
         await using var other = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });

@@ -57,6 +57,16 @@ public static class Bep52WireMessages
     /// <summary>Typed BEP 52 hash_reject message. Same shape as hash_request.</summary>
     public readonly record struct HashReject(byte[] PiecesRoot, uint BaseLayer, uint Index, uint Length, uint ProofLayers);
 
+    /// <summary>
+    /// How many proof hashes answer a request. Not <paramref name="proofLayers"/> itself: BEP 52 counts the layers above the requested one,
+    /// and those that follow from the requested hashes are counted but not sent ("the first log2(length)-1 proof layers are omitted").
+    /// </summary>
+    public static long ProofHashCount(uint length, uint proofLayers)
+    {
+        int own = length <= 1 ? 0 : 32 - System.Numerics.BitOperations.LeadingZeroCount(length - 1); // log2, rounded up
+        return Math.Max(0L, (long)proofLayers - own + 1);
+    }
+
     /// <summary>Encode a <see cref="HashRequest"/> to its 48-byte wire payload.</summary>
     public static byte[] Encode(HashRequest msg)
     {
@@ -69,16 +79,16 @@ public static class Bep52WireMessages
     /// <summary>
     /// Encode a <see cref="Hashes"/> message to its wire payload: 48-byte header followed
     /// by the concatenated 32-byte hashes. The total hash count MUST equal
-    /// <c>Length + ProofLayers</c> per BEP 52; otherwise an <see cref="ArgumentException"/>
+    /// <c>Length</c> + <see cref="ProofHashCount"/>; otherwise an <see cref="ArgumentException"/>
     /// is thrown so malformed responses never go on the wire.
     /// </summary>
     public static byte[] Encode(Hashes msg)
     {
         ValidatePiecesRoot(msg.PiecesRoot);
-        long expectedCount = (long)msg.Length + msg.ProofLayers;
+        long expectedCount = msg.Length + ProofHashCount(msg.Length, msg.ProofLayers);
         if (msg.HashList == null || msg.HashList.Length != expectedCount)
             throw new ArgumentException(
-                $"Hashes message HashList count ({msg.HashList?.Length ?? 0}) must equal Length + ProofLayers ({expectedCount}).",
+                $"Hashes message HashList count ({msg.HashList?.Length ?? 0}) must be {expectedCount} for Length {msg.Length} and ProofLayers {msg.ProofLayers}.",
                 nameof(msg));
         foreach (var h in msg.HashList)
         {
@@ -122,11 +132,11 @@ public static class Bep52WireMessages
             throw new ArgumentException($"hashes payload must be at least {HeaderSize} bytes; got {payload.Length}.", nameof(payload));
         var (piecesRoot, baseLayer, index, length, proofLayers) = ReadHeader(payload);
 
-        long expectedCount = (long)length + proofLayers;
+        long expectedCount = length + ProofHashCount(length, proofLayers);
         long expectedBytes = HeaderSize + expectedCount * HashSize;
         if (payload.Length != expectedBytes)
             throw new ArgumentException(
-                $"hashes payload length {payload.Length} does not match expected {expectedBytes} (header + (Length+ProofLayers)*{HashSize}).",
+                $"hashes payload length {payload.Length} does not match expected {expectedBytes} (header + {expectedCount} hashes).",
                 nameof(payload));
 
         var hashes = new byte[expectedCount][];

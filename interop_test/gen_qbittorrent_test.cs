@@ -2,7 +2,7 @@
 //   - spawndev_v1.torrent   (v1-only, SHA-1 piece hashes)
 //   - spawndev_v2.torrent   (pure v2, BEP 52 Merkle only)
 //   - spawndev_hybrid.torrent (v1+v2 hybrid)
-// plus a shared data file (`payload.bin`, 1 MiB deterministic pattern).
+// plus a shared data file (`payload.bin`, 1 MiB and 12,345 bytes, deterministic).
 //
 // What to check in qBittorrent after loading each:
 //   1. File opens without error.
@@ -12,20 +12,19 @@
 //   5. Add payload.bin to the same folder and verify qBittorrent piece-hashes it clean
 //      (Force Recheck → 100% after recheck; no pieces marked bad).
 //
-// Run: dotnet run gen_qbittorrent_test.cs
+// Run in this folder: dotnet run gen_qbittorrent_test.cs
 
-#:project D:\users\tj\Projects\SpawnDev.WebTorrent\SpawnDev.WebTorrent\SpawnDev.WebTorrent\SpawnDev.WebTorrent.csproj
+#:project ../SpawnDev.WebTorrent/SpawnDev.WebTorrent.csproj
 
 using SpawnDev.WebTorrent;
 
-var outDir = AppContext.BaseDirectory;
-var scriptPath = Environment.GetCommandLineArgs().FirstOrDefault(a => a.EndsWith("gen_qbittorrent_test.cs"));
-if (scriptPath != null) outDir = Path.GetDirectoryName(Path.GetFullPath(scriptPath))!;
-else outDir = Directory.GetCurrentDirectory();
+var outDir = Path.Combine(Directory.GetCurrentDirectory(), "output"); // where the other scripts here look for it
+Directory.CreateDirectory(outDir);
 
-// 1 MiB deterministic payload so qBittorrent can hash-verify against our printed hashes.
+// Deterministic payload so qBittorrent can hash-verify against our printed hashes. Not a round size: with exactly 1 MiB the v2 hashes were right
+// although the end of a file was hashed wrongly (fixed in 4.2.28).
 var rng = new Random(0x5E3DC0DE);
-var payload = new byte[1024 * 1024];
+var payload = new byte[1024 * 1024 + 12_345];
 rng.NextBytes(payload);
 File.WriteAllBytes(Path.Combine(outDir, "payload.bin"), payload);
 
@@ -80,4 +79,4 @@ var trackers = new[]
 }
 
 Console.WriteLine($"\nAll output written to: {outDir}");
-Console.WriteLine("payload.bin: 1048576 bytes, deterministic (seed=0x5E3DC0DE)");
+Console.WriteLine("payload.bin: 1060921 bytes, deterministic (seed=0x5E3DC0DE)");

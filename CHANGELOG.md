@@ -1,5 +1,32 @@
 # Changelog
 
+## 4.2.28 - v2 and hybrid torrents that other clients accept
+
+- **v2 and hybrid torrents (BEP 52) made here had hashes that no other client computes**, except for files of exactly 16, 32, 64, 128... KiB.
+  The end of a file was hashed as if it went on with zeros; the standard hashes the last block as it is and puts 32 zero bytes in the place of
+  each block that is missing. Other clients refuse such a torrent or its v2 part; hybrid torrents worked with clients that only know v1.
+  Torrents made from now on are right, checked against torrents made by libtorrent.
+  **The same content gets another info hash than before.** Torrents made by older versions go on working between clients of this library; to
+  offer them to other v2 clients, make them again.
+- **The piece hashes in a v2 .torrent are checked against the root of their file.** They are not covered by the info hash, so whoever hands out the
+  file could change them. A v2 torrent with wrong ones is refused; a hybrid torrent is then checked by its v1 hashes.
+- **v2 and hybrid torrents of several files**: `SeedAsync` with the files in memory failed or put them in the wrong pieces, the browser's
+  `ContentFiles` layout lost the last ones, and a browser never finished one from a web seed. Clients that only know v1 now also get the zeros
+  between two files of a hybrid torrent, which they need to check the piece.
+- **Magnet links with only a v2 hash work, with other clients too.** The metadata of a peer was not accepted unless it was this library, and the piece
+  hashes, which are not in it, were never asked for. A magnet link of a hybrid torrent without the address of its .torrent file worked only when
+  every file fits in one piece; now it always does.
+- Requests for hashes are counted as in the standard, so that other clients get an answer they accept, also in libtorrent's blocks of 512.
+- File names in a v2 torrent are sorted by their UTF-8 bytes. An emoji next to a full-width letter gave a torrent that others refuse. An empty file has no
+  root. Two files with the same content were entered twice in the piece hashes; an entry may be there once.
+- A web seed for a v2 torrent whose first folder is named like the torrent was asked for the wrong address.
+- A torrent announced itself twice when its tracker connected, and made ten connections for it instead of five.
+- **The library can be trimmed and compiled ahead of time**: a published app keeps only what it uses of it. With it
+  SpawnDev.AsyncFileSystem 2.3.0 -> 2.4.0, which can be too.
+- **Where the browser refuses the page a file system, as some private windows do, torrents are kept in memory.** Before, the app ended at the
+  start; with the newer SpawnDev.AsyncFileSystem alone, every piece would have failed to store.
+- A trimmed app without reflection in its JSON serializer did not save that a torrent was paused, nor read it.
+
 ## 4.2.27 - Safari: right files and no full disk; interrupted downloads go on
 
 - **Safari left a copy of every stored file on the disk, and in the `ContentFiles` layout it could fill the visitor's disk.** It does so each

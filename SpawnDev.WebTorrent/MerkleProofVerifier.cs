@@ -113,14 +113,14 @@ public static class MerkleProofVerifier
     /// <summary>
     /// Convenience overload accepting a <see cref="Bep52WireMessages.Hashes"/> message.
     /// Splits the message's flat hash list into the Length base-layer hashes and the
-    /// ProofLayers proof hashes in their documented order ("base layer first, uncle
+    /// proof hashes (<see cref="Bep52WireMessages.ProofHashCount"/>) in their documented order ("base layer first, uncle
     /// hashes toward the root after") before delegating to <see cref="Verify(byte[], ulong, byte[][], byte[][])"/>.
     /// </summary>
     public static bool Verify(Bep52WireMessages.Hashes msg)
     {
+        long proof = Bep52WireMessages.ProofHashCount(msg.Length, msg.ProofLayers);
+        if (msg.HashList.Length != msg.Length + proof) return false;
         int length = (int)msg.Length;
-        int proof = (int)msg.ProofLayers;
-        if (msg.HashList.Length != length + proof) return false;
 
         var baseLayerHashes = new byte[length][];
         Array.Copy(msg.HashList, 0, baseLayerHashes, 0, length);

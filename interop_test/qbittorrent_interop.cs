@@ -37,12 +37,13 @@ var torrents = new[]
 };
 
 // Hashes printed by gen_qbittorrent_test.cs for the deterministic seed.
-// Update these if you regenerate with a different seed.
+// Update these if you regenerate with a different seed or size. These were checked against a separate calculation from BEP 3 and BEP 52 that
+// does not use this library (check_bep52.py), and not only copied from what it prints.
 var expectedHashes = new Dictionary<string, (string v1, string v2)>
 {
-    ["spawndev_v1"]     = ("ddaf02162c94d64de2124199027d5c2c4f75437d", ""),
-    ["spawndev_v2"]     = ("", "74f9a7f593f8f27460347f7479d6b4939a7c21a5f03e700c5ce2b5ee65ba75ef"),
-    ["spawndev_hybrid"] = ("c5abd097f4c9181d9d2676a24c1bb4e90dc5cfae", "208c798d1e7e30a2e9014b2c1ca26f9f422793fc7fc8fed19cb94cf6cd0b895c"),
+    ["spawndev_v1"]     = ("ff32b5f3c603f45be4f09455696fd38478012c66", ""),
+    ["spawndev_v2"]     = ("", "f9e1efee04558cf17b76914fad01a59fc7dc06a745f5b6fefbc823196f3f6d60"),
+    ["spawndev_hybrid"] = ("48e6c5c953096e450ddd27a2a5bc43025f35087a", "0813af3fa5ddd40036c20a38f735a6eeaaa186fe9ea719d14d1c4d57e84ddcf6"),
 };
 
 foreach (var (_, path, _, _) in torrents)

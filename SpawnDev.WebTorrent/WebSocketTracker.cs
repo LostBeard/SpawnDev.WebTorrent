@@ -279,7 +279,11 @@ public class WebSocketTracker : IAsyncDisposable
         _ = peerId;
 
         var room = RoomKey.FromBytes(infoHash);
-        if (_handlers.TryGetValue(room.ToWireString(), out var handler)) handler.LastAnnounce = opts;
+        if (_handlers.TryGetValue(room.ToWireString(), out var handler))
+        {
+            handler.LastAnnounce = opts;
+            if (!_signal.IsConnected && !_signal.Reconnecting) handler.WaitsForConnect = true;
+        }
         var signalingOpts = new RtcAnnounceOptions
         {
             Event = opts.Event,
@@ -291,6 +295,14 @@ public class WebSocketTracker : IAsyncDisposable
             Left = opts.Left >= 0 ? opts.Left : null,
         };
         await _signal.AnnounceAsync(room, signalingOpts).ConfigureAwait(false);
+    }
+
+    /// <summary>True, once, when an announce of this torrent has waited for the first connect: the connection sends that one by itself.</summary>
+    internal bool TakeWaitingAnnounce(byte[] infoHash)
+    {
+        if (!_handlers.TryGetValue(RoomKey.FromBytes(infoHash).ToWireString(), out var handler) || !handler.WaitsForConnect) return false;
+        handler.WaitsForConnect = false;
+        return true;
     }
 
     // ========================
@@ -391,6 +403,8 @@ public class WebSocketTracker : IAsyncDisposable
 
         /// <summary>The options of the newest announce, for <see cref="AnnounceAgain"/>.</summary>
         public volatile AnnounceOptions? LastAnnounce;
+        /// <summary>See <see cref="TakeWaitingAnnounce"/>.</summary>
+        public volatile bool WaitsForConnect;
         public Func<Task>? AnnounceAgain;
         public int RetryMs = 10_000;
         private int _retrying;

@@ -118,55 +118,48 @@ public partial class Torrent : IAsyncDisposable
     public V2HashRequestCoordinator? V2HashCoord { get; private set; }
 
     /// <summary>
-    /// Per-global-piece length in bytes. For v1 and hybrid torrents this is
-    /// [PieceLength, PieceLength, ..., LastPieceLength]. For pure-v2 multi-file torrents
-    /// each file's LAST piece may be partial (shorter than PieceLength) because BEP 52
-    /// requires implicit zero-padding between files so every file starts on a piece
-    /// boundary in the virtual stream - so pieces that straddle a file's end are short
-    /// even when they're not the final piece of the whole torrent. Populated by
-    /// <see cref="SetMetadata"/>; consumed by <see cref="VerifyPieceHash"/> and the
-    /// <c>Pieces[]</c> initializer.
+    /// The bytes of content in each piece. In a v1 torrent all pieces but the last are <see cref="PieceLength"/> long. In a v2 or hybrid
+    /// torrent every file begins on a piece boundary, so the last piece of EVERY file can be shorter. Read it with <see cref="PieceLengthAt"/>.
     /// </summary>
     private int[] _pieceLengths = Array.Empty<int>();
 
     /// <summary>
-    /// Compute the per-global-piece length array. Same logic as the old hard-coded
-    /// `LastPieceLength for the final piece, PieceLength for all others` for v1 / hybrid,
-    /// plus the pure-v2 multi-file variant where each file's last piece is sized from
-    /// <c>file.Length % PieceLength</c>.
+    /// The bytes of content in a piece. Use this and nothing else for the length of a piece: "the last one is shorter" is true for v1 only.
     /// </summary>
+    internal int PieceLengthAt(int index) => index >= 0 && index < _pieceLengths.Length ? _pieceLengths[index]
+        : index == PieceCount - 1 ? LastPieceLength : PieceLength;
+
+    /// <summary>
+    /// The length of a piece for v1 peers. In a hybrid torrent of several files the zeros between two files belong to the last piece of
+    /// the first (BEP 47): v1 peers ask for them, and the v1 hashes cover them. They are not stored.
+    /// </summary>
+    internal int V1PieceLengthAt(int index)
+    {
+        int content = PieceLengthAt(index);
+        return _v1Length <= 0 ? content : (int)Math.Max(content, Math.Min(PieceLength, _v1Length - (long)index * PieceLength));
+    }
+    private long _v1Length;
+
+    /// <summary>See <see cref="_pieceLengths"/>.</summary>
     private static int[] ComputePieceLengths(TorrentMetadata metadata)
     {
         int n = metadata.PieceCount;
         var result = new int[n];
         int pieceLen = metadata.PieceLength;
 
-        // Pure-v2 multi-file path: derive per-piece length from per-file piece counts.
-        bool isPureV2MultiFile = metadata.MetaVersion == 2
-            && string.IsNullOrEmpty(metadata.InfoHash)  // pure v2 only, not hybrid
-            && metadata.Files != null && metadata.Files.Length > 1;
-
-        if (isPureV2MultiFile)
+        if (metadata.MetaVersion == 2 && metadata.Files is { Length: > 1 })
         {
-            int globalIdx = 0;
-            foreach (var file in metadata.Files!)
+            Array.Fill(result, pieceLen);
+            foreach (var file in metadata.Files)
             {
-                if (file.Length == 0) continue;
-                int filePieceCount = (int)((file.Length + pieceLen - 1) / pieceLen);
-                int lastPieceLen = (int)(file.Length % pieceLen);
-                if (lastPieceLen == 0) lastPieceLen = pieceLen;
-                for (int pi = 0; pi < filePieceCount; pi++)
-                {
-                    if (globalIdx >= n) break;
-                    result[globalIdx++] = (pi == filePieceCount - 1) ? lastPieceLen : pieceLen;
-                }
+                if (file.Length <= 0) continue;
+                long last = (file.Offset + file.Length - 1) / pieceLen;
+                if (last < n) result[last] = (int)(file.Offset + file.Length - last * pieceLen);
             }
-            // Pad any remainder (shouldn't happen if PieceCount matches) with PieceLength.
-            while (globalIdx < n) result[globalIdx++] = pieceLen;
             return result;
         }
 
-        // v1 / hybrid / single-file-v2: every piece is PieceLength except the last.
+        // Every piece is PieceLength except the last.
         int lastLen = (int)(metadata.TotalLength % pieceLen);
         if (lastLen == 0) lastLen = pieceLen;
         for (int i = 0; i < n - 1; i++) result[i] = pieceLen;
@@ -207,9 +200,7 @@ public partial class Torrent : IAsyncDisposable
                 for (int i = 0; i < Bitfield.Length; i++)
                 {
                     if (!Bitfield[i]) continue;
-                    total += i < _pieceLengths.Length
-                        ? _pieceLengths[i]
-                        : (i == Bitfield.Length - 1 ? LastPieceLength : PieceLength);
+                    total += PieceLengthAt(i);
                 }
                 return Math.Min(total, Length);
             }
@@ -369,9 +360,7 @@ public partial class Torrent : IAsyncDisposable
             for (int i = 0; i < Pieces.Length; i++)
             {
                 if (i < Bitfield.Length && Bitfield[i])
-                    dl += i < _pieceLengths.Length
-                        ? _pieceLengths[i]
-                        : (i == Pieces.Length - 1 ? LastPieceLength : PieceLength);
+                    dl += PieceLengthAt(i);
                 else if (Pieces[i] != null && Pieces[i].Length > 0)
                     dl += Pieces[i].Length - Pieces[i].Missing;
             }
@@ -908,8 +897,7 @@ public partial class Torrent : IAsyncDisposable
         PieceLength = metadata.PieceLength;
         Length = metadata.TotalLength;
         IsPrivate = metadata.IsPrivate;
-        LastPieceLength = (int)(Length % PieceLength);
-        if (LastPieceLength == 0) LastPieceLength = PieceLength;
+        _v1Length = metadata.V1Length;
 
         _hashes = metadata.PieceHashes;
 
@@ -919,12 +907,8 @@ public partial class Torrent : IAsyncDisposable
         FileRoots = metadata.FileRoots ?? Array.Empty<byte[]>();
         PieceLayers = metadata.PieceLayers ?? new Dictionary<byte[], byte[]>(ByteArrayEqualityComparer.Instance);
 
-        // Pre-compute per-global-piece lengths. For hybrid + v1 torrents every piece is
-        // PieceLength except the LAST (LastPieceLength). For pure-v2 multi-file torrents
-        // each file's last piece may be partial - a piece is short whenever it straddles
-        // the tail of a file in the padded virtual stream. VerifyPieceHash and the Pieces[]
-        // initialization both consult this array.
         _pieceLengths = ComputePieceLengths(metadata);
+        LastPieceLength = _pieceLengths.Length > 0 ? _pieceLengths[^1] : PieceLength;
 
         // Allocate the coordinator exactly once per v2 torrent. It is shared across all peer
         // wires (requests and responses can be attributed to any peer in the swarm - the
@@ -973,9 +957,9 @@ public partial class Torrent : IAsyncDisposable
             HttpSeeds = metadata.HttpSeeds;
 
         // Metadata from peers is the info dict alone. Save the magnet's trackers and web seeds with it, or the torrent restored after a
-        // reload has none of them.
-        if (metadata.IsInfoDictOnly && InfoDictBytes != null && (AnnounceUrls.Length > 0 || UrlList.Length > 0))
-            TorrentFileBytes = TorrentParser.WrapInfoDict(InfoDictBytes, AnnounceUrls, UrlList);
+        // reload has none of them; and the piece hashes of a v2 torrent, without which it cannot be used at all.
+        if (metadata.IsInfoDictOnly && InfoDictBytes != null && (AnnounceUrls.Length > 0 || UrlList.Length > 0 || PieceLayers.Count > 0))
+            TorrentFileBytes = TorrentParser.WrapInfoDict(InfoDictBytes, AnnounceUrls, UrlList, PieceLayers);
 
         // Initialize chunk store if not already set (e.g., by SeedAsync)
         if (_store == null)
@@ -1204,10 +1188,8 @@ public partial class Torrent : IAsyncDisposable
                     await fs.Write(torrentPath, TorrentFileBytes);
             }
 
-            var state = new Dictionary<string, object>();
-            if (Paused) state["paused"] = true;
-            var json = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(state);
-            await fs.Write($"{dir}/{key}.state.json", json);
+            // No serializer: in a trimmed app it can be without reflection, and the catch below would hide that nothing was saved.
+            await fs.Write($"{dir}/{key}.state.json", Paused ? "{\"paused\":true}"u8.ToArray() : "{}"u8.ToArray());
         }
         catch { }
     }
@@ -1326,13 +1308,62 @@ public partial class Torrent : IAsyncDisposable
         ext.OnMetadata += (infoDictBytes) =>
         {
             if (HasMetadata) return;
-            TorrentMetadata? metadata = isPureV2
-                ? TorrentParser.ParseInfoDictV2(infoDictBytes, Convert.FromHexString(V2InfoHash ?? ""))
-                : TorrentParser.ParseInfoDict(infoDictBytes, Convert.FromHexString(InfoHash ?? ""));
-            if (metadata != null) SetMetadata(metadata);
+            try
+            {
+                TorrentMetadata? metadata = isPureV2
+                    ? TorrentParser.ParseInfoDictV2(infoDictBytes, Convert.FromHexString(V2InfoHash ?? ""))
+                    : TorrentParser.ParseInfoDict(infoDictBytes, Convert.FromHexString(InfoHash ?? ""));
+                if (metadata == null) return;
+                if (metadata.NeedsPieceLayers) _ = FetchPieceLayersAsync(metadata, wire);
+                else SetMetadata(metadata);
+            }
+            catch (Exception ex)
+            {
+                // The metadata is what the magnet link names, and unusable. This runs inside an async void method: thrown on, it ends the process.
+                OnWarning?.Invoke($"the metadata from a peer cannot be used: {ex.Message}");
+            }
         };
         ext.OnWarning += (msg) => OnWarning?.Invoke(msg);
         wire.Use(ext);
+    }
+
+    /// <summary>Times a peer is asked for the piece hashes of a v2 torrent, and the wait between them: it may not have the pieces they cover yet.</summary>
+    private const int PieceLayerAttempts = 5;
+    internal static TimeSpan PieceLayerRetryDelay = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The info dict of a v2-only torrent has one hash per file. The hashes of the pieces come from the peer (BEP 52 hash requests); only then
+    /// is the metadata complete.
+    /// </summary>
+    private async Task FetchPieceLayersAsync(TorrentMetadata metadata, Wire wire)
+    {
+        // Its own: the torrent's V2HashCoord exists once there is metadata.
+        var requests = new V2HashRequestCoordinator();
+        wire.OnHashes += requests.HandleHashes;
+        wire.OnHashReject += requests.HandleReject;
+        try
+        {
+            for (int attempt = 1; !HasMetadata && !Destroyed && !wire.Destroyed; attempt++)
+            {
+                try
+                {
+                    await TorrentParser.FetchPieceLayersAsync(metadata, request => requests.RequestAsync(request, wire.SendHashRequest));
+                    if (!Destroyed) SetMetadata(metadata);
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    OnWarning?.Invoke($"a peer did not give the piece hashes: {ex.Message}");
+                    if (attempt == PieceLayerAttempts) return;
+                }
+                await Task.Delay(PieceLayerRetryDelay);
+            }
+        }
+        finally
+        {
+            wire.OnHashes -= requests.HandleHashes;
+            wire.OnHashReject -= requests.HandleReject;
+        }
     }
 
     public void AddPeer(SimplePeer simplePeer)
@@ -1914,7 +1945,7 @@ public partial class Torrent : IAsyncDisposable
         if (pieceIdx < 0 || pieceIdx >= Bitfield.Length) return false;
         if (!recovered.Add(pieceIdx)) return false;          // already given this piece its second chance
         SetPieceVerified(pieceIdx, false);
-        Pieces[pieceIdx] = new Piece(pieceIdx == PieceCount - 1 ? LastPieceLength : PieceLength);
+        Pieces[pieceIdx] = new Piece(PieceLengthAt(pieceIdx));
         Done = false;
         if (Paused) Resume();                                 // a restored torrent is paused; it has to fetch now
         Critical(pieceIdx, pieceIdx);
@@ -2050,8 +2081,7 @@ public partial class Torrent : IAsyncDisposable
 
             int pieceIdx = (int)(absOffset / PieceLength);
             int pieceOffset = (int)(absOffset % PieceLength);
-            int pieceSize = (pieceIdx == PieceCount - 1) ? LastPieceLength : PieceLength;
-            int available = pieceSize - pieceOffset;
+            int available = PieceLengthAt(pieceIdx) - pieceOffset;
             int toRead = Math.Min(available, length - resultPos);
 
             await EnsurePieceAsync(pieceIdx, ct);
@@ -2142,8 +2172,7 @@ public partial class Torrent : IAsyncDisposable
 
             int pieceIdx = (int)(absOffset / PieceLength);
             int pieceOffset = (int)(absOffset % PieceLength);
-            int pieceSize = (pieceIdx == PieceCount - 1) ? LastPieceLength : PieceLength;
-            int available = pieceSize - pieceOffset;
+            int available = PieceLengthAt(pieceIdx) - pieceOffset;
             int toRead = Math.Min(available, length - resultPos);
 
             await EnsurePieceAsync(pieceIdx, ct);
@@ -2384,7 +2413,7 @@ public class TorrentFileInfo
             for (int i = StartPiece; i <= EndPiece && i < Torrent.Bitfield.Length; i++)
             {
                 if (!Torrent.Bitfield[i]) continue;
-                int pieceSize = (i == Torrent.PieceCount - 1) ? Torrent.LastPieceLength : Torrent.PieceLength;
+                int pieceSize = Torrent.PieceLengthAt(i);
                 long pieceStart = (long)i * Torrent.PieceLength;
                 long overlapStart = Math.Max(pieceStart, Offset);
                 long overlapEnd = Math.Min(pieceStart + pieceSize, Offset + Length);
@@ -2630,6 +2659,14 @@ public class TorrentMetadata
 
     /// <summary>True when this came from a bare info dict (peers, BEP 9): <see cref="OriginalTorrentBytes"/> then has no trackers or web seeds.</summary>
     internal bool IsInfoDictOnly { get; set; }
+
+    /// <summary>A v2-only torrent whose metadata came from a peer: the hashes of its pieces are still to be asked for.</summary>
+    internal bool NeedsPieceLayers { get; set; }
+
+    /// <summary>
+    /// In a hybrid torrent, the length of the content as v1 clients see it, with the padding between the files; 0 in every other torrent.
+    /// </summary>
+    internal long V1Length { get; set; }
     /// <summary>Creator identification string.</summary>
     public string? CreatedBy { get; set; }
     /// <summary>Torrent creation timestamp.</summary>

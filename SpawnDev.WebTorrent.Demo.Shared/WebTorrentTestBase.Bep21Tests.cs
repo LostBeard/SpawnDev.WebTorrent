@@ -68,10 +68,10 @@ public abstract partial class WebTorrentTestBase
     public async Task Bep21_TrackerResponse_DownloadersOptional()
     {
         var resp = new TrackerAnnounceResponse { Complete = 2, Incomplete = 4 };
-        if (JsonSerializer.Serialize(resp).Contains("\"downloaders\""))
+        if (JsonSerializer.Serialize(resp, TrackerServerJson.Default.TrackerAnnounceResponse).Contains("\"downloaders\""))
             throw new Exception("Absent downloaders must be omitted");
         resp.Downloaders = 3;
-        if (!JsonSerializer.Serialize(resp).Contains("\"downloaders\":3"))
+        if (!JsonSerializer.Serialize(resp, TrackerServerJson.Default.TrackerAnnounceResponse).Contains("\"downloaders\":3"))
             throw new Exception("Present downloaders must serialize");
         await Task.CompletedTask;
     }
@@ -194,3 +194,7 @@ public abstract partial class WebTorrentTestBase
             throw new Exception("Concurrent selection updates left an invalid selection entry");
     }
 }
+
+// A tracker server serializes this message; the library does not. Generated code instead of reflection, as a trimmed app needs it.
+[System.Text.Json.Serialization.JsonSerializable(typeof(TrackerAnnounceResponse))]
+internal sealed partial class TrackerServerJson : System.Text.Json.Serialization.JsonSerializerContext { }

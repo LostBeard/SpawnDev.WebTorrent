@@ -113,14 +113,7 @@ public class WebConn : IAsyncDisposable
 
                     if (fileStart > rangeEnd || fileEnd < rangeStart) continue;
 
-                    // Build BEP 19 URL: baseUrl/torrentName/filePath
-                    var filePath = (file.Path ?? file.Name ?? "").Replace('\\', '/');
-                    // Ensure path includes torrent name prefix (parsed torrents have it, created may not)
-                    if (_torrent.Name != null && !filePath.StartsWith(_torrent.Name + "/", StringComparison.OrdinalIgnoreCase))
-                        filePath = _torrent.Name + "/" + filePath;
-                    var pathSegments = filePath.Split('/');
-                    var encodedPath = string.Join("/", pathSegments.Select(Uri.EscapeDataString));
-                    var fileUrl = Url.TrimEnd('/') + "/" + encodedPath;
+                    var fileUrl = BuildFileUrl(file);
                     long start = Math.Max(rangeStart - fileStart, 0);
                     long end = Math.Min(fileEnd - fileStart, rangeEnd - fileStart);
 
@@ -264,11 +257,12 @@ public class WebConn : IAsyncDisposable
     }
 
     /// <summary>Build the BEP 19 web-seed URL (baseUrl/torrentName/filePath) for one file of a multi-file
-    /// torrent. Mirrors the inline mapping in <see cref="HandleRequestAsync"/>.</summary>
+    /// torrent.</summary>
     private string BuildFileUrl(TorrentFileInfo file)
     {
         var filePath = (file.Path ?? file.Name ?? "").Replace('\\', '/');
-        if (_torrent.Name != null && !filePath.StartsWith(_torrent.Name + "/", StringComparison.OrdinalIgnoreCase))
+        // v1 paths begin with the torrent's name, v2 paths never do: there, a first folder of the same name is a folder.
+        if (_torrent.Name != null && (_torrent.MetaVersion == 2 || !filePath.StartsWith(_torrent.Name + "/", StringComparison.OrdinalIgnoreCase)))
             filePath = _torrent.Name + "/" + filePath;
         var encodedPath = string.Join("/", filePath.Split('/').Select(Uri.EscapeDataString));
         return Url.TrimEnd('/') + "/" + encodedPath;

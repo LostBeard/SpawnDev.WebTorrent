@@ -57,7 +57,7 @@ public class ServiceWorkerStreamHandler : IAsyncBackgroundService, IDisposable
             // Parse URL
             if (!TryParseStreamUrl(requestUrl, out var infoHash, out var fileIdx))
             {
-                port.PostMessage(new { status = 404, headers = new Dictionary<string, string>(), body = "Not found" });
+                StreamRequest.Respond(port, 404, "Not found");
                 return;
             }
 
@@ -78,7 +78,7 @@ public class ServiceWorkerStreamHandler : IAsyncBackgroundService, IDisposable
 
             if (!request.Handled)
             {
-                port.PostMessage(new { status = 404, headers = new Dictionary<string, string>(), body = "No handler for this request" });
+                StreamRequest.Respond(port, 404, "No handler for this request");
             }
         }
         catch (Exception ex)
@@ -180,7 +180,7 @@ public class StreamRequest
         Handled = true;
         if (torrent.Files == null || fileIndex < 0 || fileIndex >= torrent.Files.Length)
         {
-            Port.PostMessage(new { status = 404, headers = new Dictionary<string, string>(), body = "File not found" });
+            Respond(Port, 404, "File not found");
             return;
         }
 
@@ -215,8 +215,8 @@ public class StreamRequest
         int selStart = file.StartPiece, selEnd = file.EndPiece;
         if (torrent.PieceLength > 0)
         {
-            selStart = file.StartPiece + (int)(rangeStart / torrent.PieceLength);
-            selEnd = file.StartPiece + (int)(rangeEnd / torrent.PieceLength);
+            selStart = (int)((file.Offset + rangeStart) / torrent.PieceLength); // a file can begin inside a piece
+            selEnd = (int)((file.Offset + rangeEnd) / torrent.PieceLength);
             if (selStart < file.StartPiece) selStart = file.StartPiece;
             if (selEnd > file.EndPiece) selEnd = file.EndPiece;
             long priority = totalSize + 2 - length;   // small range => high priority (tail moov wins)
@@ -245,18 +245,11 @@ public class StreamRequest
             responseHeaders["Content-Range"] = $"bytes {rangeStart}-{rangeEnd}/{totalSize}";
 
         int status = isRange ? 206 : 200;
-        var response = new FSExtensionResponse
-        {
-            status = status,
-            headers = responseHeaders,
-            body = "stream_pull",
-        };
-
         // Wire up pull handler FIRST, then Start, then PostMessage (order matters)
         var streamState = new StreamState(Port, torrent, fileIndex, rangeStart, (int)Math.Min(length, int.MaxValue), selStart, selEnd);
         Port.OnMessage += streamState.HandlePull;
         Port.Start();
-        Port.PostMessage(response);
+        Respond(Port, status, "stream_pull", responseHeaders);
     }
 
     /// <summary>
@@ -371,6 +364,14 @@ public class StreamRequest
             // leave in place (it's high priority, so the picker completes it fast, then moves on).
         }
     }
+
+    /// <summary>
+    /// Answers the service worker. PostMessage takes an object, so SpawnJS reads the answer by reflection: without the attribute a trimmed
+    /// app has no getters for it and every stream fails.
+    /// </summary>
+    [System.Diagnostics.CodeAnalysis.DynamicDependency(System.Diagnostics.CodeAnalysis.DynamicallyAccessedMemberTypes.PublicProperties, typeof(FSExtensionResponse))]
+    internal static void Respond(MessagePort port, int status, string body, Dictionary<string, string>? headers = null)
+        => port.PostMessage(new FSExtensionResponse { status = status, headers = headers ?? new(), body = body });
 
     /// <summary>Response object matching the service-worker-fs.js FSExtensionResponse protocol.</summary>
     private class FSExtensionResponse

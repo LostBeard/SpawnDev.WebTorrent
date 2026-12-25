@@ -113,13 +113,8 @@ public class UtMetadataExtension : IWireExtension
             };
         }
 
-        // If our side is v2 but peer is only v1, we can't do v2 metadata exchange with
-        // this peer. Don't request; let the consumer pick a different peer.
-        if (MetadataVersion == 2 && PeerMetadataVersion != 2)
-        {
-            OnWarning?.Invoke("Peer is v1-only ut_metadata; we are v2 — skipping");
-            return;
-        }
+        // Not a condition for asking: "metadata_version" is ours alone. A peer we reached by the v2 info hash has the v2 info dict whether it
+        // says so or not, and what it sends is checked by its SHA-256. Before 4.2.28 no other client's metadata was accepted.
 
         // Get metadata_size from peer
         if (!handshake.TryGetValue("metadata_size", out var sizeObj))

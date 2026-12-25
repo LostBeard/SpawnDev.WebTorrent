@@ -52,7 +52,6 @@ public sealed class AsyncFSFileStore : IJSChunkStore
     private readonly IAsyncBrowserFileSystem? _browserFs;
     private readonly string _basePath;
     private readonly TorrentFileInfo[] _files;
-    private readonly long _totalLength;
     private readonly int _pieceCount;
     private bool _initialized;
 
@@ -120,8 +119,9 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         _basePath = basePath.TrimEnd('/');
         ChunkLength = chunkLength;
         _files = files;
-        _totalLength = totalLength;
-        _pieceCount = chunkLength > 0 ? (int)((totalLength + chunkLength - 1) / chunkLength) : 0;
+        // Not totalLength: in a v2 or hybrid torrent every file begins on a piece boundary, so the files reach further than their lengths add up to.
+        long end = Math.Max(totalLength, files.Max(f => f.Length > 0 ? f.Offset + f.Length : 0));
+        _pieceCount = chunkLength > 0 ? (int)((end + chunkLength - 1) / chunkLength) : 0;
     }
 
     /// <summary>Where a content file lives, relative to the filesystem root.</summary>
@@ -235,12 +235,14 @@ public sealed class AsyncFSFileStore : IJSChunkStore
         }
     }
 
-    /// <summary>Global byte offset of a piece, and how long that piece is.</summary>
+    /// <summary>Global byte offset of a piece, and how much content is in it: up to the end of the last file that reaches into it.</summary>
     private (long Offset, int Length) PieceRange(int index)
     {
         long offset = (long)index * ChunkLength;
-        int length = (int)Math.Min(ChunkLength, _totalLength - offset);
-        return (offset, length);
+        long limit = offset + ChunkLength, end = offset;
+        foreach (var f in _files)
+            if (f.Length > 0 && f.Offset < limit) end = Math.Max(end, Math.Min(f.Offset + f.Length, limit));
+        return (offset, (int)(end - offset));
     }
 
     // ── Handles ────────────────────────────────────────────────────────────────────────────────────────

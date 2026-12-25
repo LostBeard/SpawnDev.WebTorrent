@@ -11,7 +11,7 @@ namespace SpawnDev.WebTorrent.Demo.Shared;
 ///
 /// Covers:
 /// - Pad-hash formula (leaf level and propagated up).
-/// - Partial-leaf zero-padding.
+/// - A partial leaf is hashed at its real length.
 /// - Merkle root for 1, 2, 3, 4 inputs (both no-pad and pad paths).
 /// - Piece-layer construction across piece sizes.
 /// - Piece-size invariance of the file root (spec-mandated).
@@ -20,9 +20,9 @@ namespace SpawnDev.WebTorrent.Demo.Shared;
 public abstract partial class WebTorrentTestBase
 {
     [TestMethod]
-    public async Task MerkleHasher_PadHashAtLevel_Zero_IsSha256OfZero16KiB()
+    public async Task MerkleHasher_PadHashAtLevel_Zero_IsZeroBytes()
     {
-        var expected = SHA256.HashData(new byte[16384]);
+        var expected = new byte[32];
         var actual = MerkleHasher.PadHashAtLevel(0);
         if (!actual.SequenceEqual(expected)) throw new Exception("level-0 pad hash mismatch");
         await Task.CompletedTask;
@@ -62,24 +62,20 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod]
-    public async Task MerkleHasher_HashLeaf_FullZeros_EqualsLevelZeroPadHash()
+    public async Task MerkleHasher_HashLeaf_FullZeros_IsNotThePadHash()
     {
+        // A block of zeros is content; what lies beyond the end of the file is not.
         var actual = MerkleHasher.HashLeaf(new byte[16384]);
-        var expected = MerkleHasher.PadHashAtLevel(0);
-        if (!actual.SequenceEqual(expected)) throw new Exception("full-zero leaf should equal level-0 pad");
+        if (!actual.SequenceEqual(SHA256.HashData(new byte[16384]))) throw new Exception("a leaf of zeros is hashed like any other");
+        if (actual.SequenceEqual(MerkleHasher.PadHashAtLevel(0))) throw new Exception("a leaf of zeros is not a missing leaf");
         await Task.CompletedTask;
     }
 
     [TestMethod]
-    public async Task MerkleHasher_HashLeaf_PartialContent_ZeroPadsToLeafSize()
+    public async Task MerkleHasher_HashLeaf_PartialContent_HashedAtItsLength()
     {
         var partial = new byte[] { 1, 2, 3 };
-        var explicitlyPadded = new byte[16384];
-        Array.Copy(partial, explicitlyPadded, 3);
-        var expected = SHA256.HashData(explicitlyPadded);
-
-        var actual = MerkleHasher.HashLeaf(partial);
-        if (!actual.SequenceEqual(expected)) throw new Exception("partial leaf should zero-pad to 16 KiB");
+        if (!MerkleHasher.HashLeaf(partial).SequenceEqual(SHA256.HashData(partial))) throw new Exception("a partial leaf covers only the bytes that are there");
         await Task.CompletedTask;
     }
 

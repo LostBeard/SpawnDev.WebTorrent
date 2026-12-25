@@ -21,17 +21,43 @@ public abstract partial class WebTorrentTestBase
         ("more/two.mp4", MakeDeterministicData(90_002, 92)),
     };
 
-    /// <summary>A real WebRTC pair inside this page: host candidates only, signalled directly.</summary>
-    private static async Task ConnectInPage(Torrent leech, Torrent seed)
+    /// <summary>
+    /// A real WebRTC pair inside this page: host candidates only, signalled directly. Returns how to say how far the two have got: twice in
+    /// some 3,700 pairs (12-25, Chrome; cause not found) both took offer and answer and never connected. An app gets over that, since the torrent drops such a peer after 25 s
+    /// and takes another; a test has only this one.
+    /// </summary>
+    private static async Task<Func<string>> ConnectInPage(Torrent leech, Torrent seed)
     {
         var a = new RtcPeer(initiator: true, iceServers: System.Array.Empty<string>());
         var b = new RtcPeer(initiator: false, iceServers: System.Array.Empty<string>());
-        a.OnSignal += d => _ = b.Signal(d);
-        b.OnSignal += d => _ = a.Signal(d);
+        var log = new List<string>();
+        async Task Pass(SignalData d, RtcPeer to)
+        {
+            var addresses = (d.Sdp ?? "").Split('\n').Count(l => l.StartsWith("a=candidate:"));
+            try { await to.Signal(d); log.Add($"{d.Type} with {addresses} addresses taken"); }
+            catch (Exception ex) { log.Add($"{d.Type} refused: {ex.Message}"); }
+        }
+        a.OnSignal += d => _ = Pass(d, b);
+        b.OnSignal += d => _ = Pass(d, a);
+        foreach (var (peer, name) in new[] { (a, "leech"), (b, "seed") })
+        {
+            peer.OnConnect += () => log.Add($"{name} connected");
+            peer.OnDisconnect += () => log.Add($"{name} disconnected");
+            peer.OnError += ex => log.Add($"{name}: {ex.Message}");
+        }
         leech.AddPeer(a);
         seed.AddPeer(b);
         await b.InitAsync();
         await a.InitAsync();
+        var (pa, pb) = (a.PeerConnection, b.PeerConnection);
+        static string State(SpawnDev.RTC.IRTCPeerConnection? pc)
+        {
+            try { return pc == null ? "gone" : $"{pc.ConnectionState}, ice {pc.IceConnectionState}, gathering {pc.IceGatheringState}, signaling {pc.SignalingState}"; }
+            catch (Exception ex) { return ex.Message; } // disposed meanwhile
+        }
+        static string Wires(Torrent t) => string.Join(" ", t.GetWires().Select(w =>
+            $"[interested {w.AmInterested}/{w.PeerInterested}, choked {w.PeerChoking}/{w.AmChoking}, peer has {(w.PeerHasAll ? "all" : w.PeerPieces?.Count(p => p).ToString() ?? "unknown")}]"));
+        return () => $"{string.Join(", ", log)}; leech {State(pa)}; seed {State(pb)}; leech {leech.CompletedPieces}/{leech.PieceCount} {Wires(leech)}; seed {seed.CompletedPieces}/{seed.PieceCount} {Wires(seed)}";
     }
 
     private static async Task<Torrent> SeedRestoreFilesAsync(WebTorrentClient client, string name)
@@ -49,10 +75,10 @@ public abstract partial class WebTorrentTestBase
             DefaultTrackers = System.Array.Empty<string>(),
         });
         var leech = newcomer.Add($"magnet:?xt=urn:btih:{seed.InfoHash}");
-        await ConnectInPage(leech, seed);
+        var state = await ConnectInPage(leech, seed);
         var until = DateTime.UtcNow.AddSeconds(45);
         while (!leech.Done && DateTime.UtcNow < until) await Task.Delay(50);
-        if (!leech.Done) throw new Exception($"{what}: a newcomer got {leech.CompletedPieces}/{leech.PieceCount} pieces in 45 s from a seeder that says Done={seed.Done}");
+        if (!leech.Done) throw new Exception($"{what}: a newcomer got {leech.CompletedPieces}/{leech.PieceCount} pieces in 45 s from a seeder that says Done={seed.Done} ({state()})");
         var expected = RestoreFiles();
         for (int i = 0; i < expected.Length; i++)
         {

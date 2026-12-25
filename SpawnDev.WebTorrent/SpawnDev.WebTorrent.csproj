@@ -9,8 +9,10 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-		<Version>4.2.27</Version>
-		<PackageReleaseNotes>v4.2.27: Safari no longer leaves copies of stored files on the disk and stores torrents of several files correctly; a finished torrent is moved into its files without copying them; downloads interrupted twice go on where they were; a page that stays open can go on connecting to new peers. Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<!-- A published app keeps only what it uses of this library. Sets IsTrimmable and turns on the trim and AOT warnings. -->
+		<IsAotCompatible>true</IsAotCompatible>
+		<Version>4.2.28</Version>
+		<PackageReleaseNotes>v4.2.28: v2 and hybrid torrents (BEP 52) get the hashes other clients compute, so the same content has another info hash than before; older torrents go on working between clients of this library. Magnet links with only a v2 hash and v2 torrents of several files work. The library can be trimmed and compiled ahead of time. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

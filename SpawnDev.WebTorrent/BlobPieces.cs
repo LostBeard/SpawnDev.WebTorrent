@@ -13,7 +13,7 @@ namespace SpawnDev.WebTorrent;
 /// file meant <c>file.arrayBuffer()</c> + <c>ReadBytes()</c>: the whole file copied into the managed heap, hashed
 /// there at 68 MB/s, and copied back out to OPFS piece by piece. A 2 GB file did not fit at all.
 /// The v2 leaf hashing mirrors <c>Torrent.VerifyPieceZeroCopyAsync</c> (16 KiB leaves, the final short leaf
-/// zero-padded, bounded concurrency, ONE marshal of all of a piece's leaf hashes).
+/// at its real length, bounded concurrency, ONE marshal of all of a piece's leaf hashes).
 /// </remarks>
 internal static class BlobPieces
 {
@@ -41,8 +41,7 @@ internal static class BlobPieces
     }
 
     /// <summary>
-    /// The BEP 52 leaf hashes of one piece, concatenated (32 bytes a leaf), with the final short leaf zero-padded to
-    /// 16 KiB before hashing. Feed them to <see cref="IncrementalMerkleHasher.AddLeafHash"/>.
+    /// The BEP 52 leaf hashes of one piece, concatenated (32 bytes a leaf). A short last leaf is hashed as it is. Feed them to <see cref="IncrementalMerkleHasher.AddLeafHash"/>.
     /// </summary>
     internal static async Task<byte[]> LeafHashesAsync(SubtleCrypto subtle, Uint8Array piece, int pieceLen)
     {
@@ -58,16 +57,7 @@ internal static class BlobPieces
             {
                 int leafStart = (batchStart + j) * MerkleHasher.LeafSize;
                 int leafLen = Math.Min(MerkleHasher.LeafSize, pieceLen - leafStart);
-                if (leafLen == MerkleHasher.LeafSize)
-                {
-                    inputs[j] = piece.SubArray(leafStart, leafStart + leafLen);   // a view, no copy
-                }
-                else
-                {
-                    inputs[j] = new Uint8Array(MerkleHasher.LeafSize);             // zero-filled pad, as BEP 52 hashes it
-                    using var tail = piece.SubArray(leafStart, leafStart + leafLen);
-                    inputs[j].Set(tail, 0);
-                }
+                inputs[j] = piece.SubArray(leafStart, leafStart + leafLen);       // a view, no copy
                 digests[j] = subtle.Digest("SHA-256", inputs[j]);
             }
             var hashes = await Task.WhenAll(digests);

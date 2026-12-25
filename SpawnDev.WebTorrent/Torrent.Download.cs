@@ -370,7 +370,7 @@ public partial class Torrent
                     else
                     {
                         OnWarning?.Invoke($"Piece {index} verified but there is no chunk store to hold it - not marking it available");
-                        piece = Pieces[index] = new Piece(PieceLength);            // re-arm; do NOT advertise
+                        piece = Pieces[index] = new Piece(PieceLengthAt(index));            // re-arm; do NOT advertise
                         UpdateWires();
                         return;
                     }
@@ -391,7 +391,7 @@ public partial class Torrent
                 {
                     // Failed verification — reset piece
                     if (index == PieceCount - 1) LastCompletionNote = $"p{index} verify-FAIL len={buf.Length}";
-                    Pieces[index] = new Piece(Pieces[index].Length > 0 ? Pieces[index].Length : PieceLength);
+                    Pieces[index] = new Piece(PieceLengthAt(index));
                     OnWarning?.Invoke($"Piece {index} failed verification");
                 }
             }
@@ -400,7 +400,7 @@ public partial class Torrent
                 // NEVER strand the piece on a completion error — reset it so the picker re-requests it.
                 if (index == PieceCount - 1) LastCompletionNote = $"p{index} THREW (buf={(buf?.Length ?? -1)}): {cex.GetType().Name}: {cex.Message}";
                 if (piece == Pieces[index])
-                    Pieces[index] = new Piece(Pieces[index].Length > 0 ? Pieces[index].Length : PieceLength);
+                    Pieces[index] = new Piece(PieceLengthAt(index));
                 OnWarning?.Invoke($"Piece {index} completion error: {cex.GetType().Name}: {cex.Message}");
             }
 
@@ -425,7 +425,7 @@ public partial class Torrent
         var files = Files;
         if (files == null || files.Length <= 1) return false;
         long s = (long)index * PieceLength;
-        long e = s + Pieces[index].Length - 1;
+        long e = s + PieceLengthAt(index) - 1;
         int hits = 0;
         foreach (var f in files)
         {
@@ -467,8 +467,11 @@ public partial class Torrent
         // collapses to 1. Growing both directions grabs the full ~1 MiB run regardless of walk direction. We
         // prefetch over unselected (null) pieces — the web seed has every piece; the reader only selects a window.
         bool multiFile = Files != null && Files.Length > 1;
+        // One fetch is one range of one file, so a span ends where its file does, also when the next file begins with the next piece.
+        TorrentFileInfo? FileAt(int p) => Files!.FirstOrDefault(f => f.Length > 0 && f.Offset <= (long)p * PieceLength && (long)p * PieceLength < f.Offset + f.Length);
+        var spanFile = multiFile ? FileAt(startIndex) : null;
         bool Free(int p) => p >= 0 && p < Bitfield.Length && !Bitfield[p] && !_zeroCopyInFlight.Contains(p)
-                            && !(multiFile && (Pieces[p] == null || PieceSpansMultipleFiles(p)));
+                            && !(multiFile && (Pieces[p] == null || PieceSpansMultipleFiles(p) || FileAt(p) != spanFile));
         int maxPiecesPerSpan = Math.Max(1, ZeroCopySpanBytes / PieceLength);
         int first = startIndex, last = startIndex;
         while (last - first + 1 < maxPiecesPerSpan && Free(last + 1)) last++;   // grow up
@@ -480,8 +483,7 @@ public partial class Torrent
         if (ZcSpanCount <= 24) ZcSpanLog.Append($"{first}..{last}({spanPieces}) ");
         _zcSpansInFlight++;
         long spanStart = (long)first * PieceLength;
-        long lastLen = Math.Min((long)PieceLength, Length - (long)last * PieceLength);
-        long spanEnd = (long)last * PieceLength + lastLen - 1;
+        long spanEnd = (long)last * PieceLength + PieceLengthAt(last) - 1;
         _ = ZeroCopySpanAsync(webConn, first, last, spanStart, spanEnd);
         return true;
     }
@@ -568,8 +570,7 @@ public partial class Torrent
     private async Task ProcessSpanPieceAsync(int p, Uint8Array span, long spanStart)
     {
         var piece = Pieces[p];                                                    // may be NULL — prefetched ahead of selection
-        int pieceLen = (int)Math.Min((long)PieceLength, Length - (long)p * PieceLength);
-        if (pieceLen <= 0) return;
+        int pieceLen = PieceLengthAt(p);
         int off = (int)((long)p * PieceLength - spanStart);
         using var pieceUa = span.SubArray(off, off + pieceLen);                   // VIEW into the span, no copy
 
@@ -609,7 +610,7 @@ public partial class Torrent
             else
             {
                 OnWarning?.Invoke($"Piece {p} verified but there is no chunk store to hold it - not marking it available");
-                Pieces[p] = new Piece(PieceLength);                               // re-arm; do NOT advertise
+                Pieces[p] = new Piece(PieceLengthAt(p));                               // re-arm; do NOT advertise
                 return;
             }
             Pieces[p] = new Piece(0);                                             // mark done (length 0 = flushed)
@@ -621,7 +622,7 @@ public partial class Torrent
         }
         else
         {
-            Pieces[p] = new Piece(PieceLength);                                   // re-arm for retry (non-lazy verify failure)
+            Pieces[p] = new Piece(PieceLengthAt(p));                                   // re-arm for retry (non-lazy verify failure)
             OnWarning?.Invoke($"Piece {p} failed verification (zero-copy span)");
         }
     }
@@ -629,11 +630,11 @@ public partial class Torrent
     /// <summary>
     /// Verifies a fetched piece (JS <see cref="Uint8Array"/>) against its expected hash WITHOUT copying the
     /// bytes into .NET. v2 (Merkle): hash each 16 KiB leaf with SubtleCrypto over zero-copy Uint8Array views
-    /// (final partial leaf zero-padded to 16 KiB), then build the tree in .NET via
+    /// (a short last leaf as it is), then build the tree in .NET via
     /// <see cref="MerkleHasher.ComputePieceRootFromLeafHashes"/>. v1/flat: a single SubtleCrypto digest of
     /// the whole piece. Only the small (≤32-byte) hashes cross the boundary. Mirrors <see cref="VerifyPieceHash"/>.
     /// </summary>
-    private async Task<bool> VerifyPieceZeroCopyAsync(int index, Uint8Array pieceData, int pieceLen)
+    internal async Task<bool> VerifyPieceZeroCopyAsync(int index, Uint8Array pieceData, int pieceLen)
     {
         if (index < 0 || index >= _hashes.Length) return false;
 
@@ -653,12 +654,11 @@ public partial class Torrent
         var expected = _hashes[index];
         using var subtle = SpawnJSRuntime.Instance.Get<SubtleCrypto>("crypto.subtle");
 
-        if (MetaVersion == 2)
+        if (MetaVersion == 2 && expected.Length == MerkleHasher.HashSize)
         {
-            if (expected.Length != MerkleHasher.HashSize) return false;
-            if (PieceLength < MerkleHasher.LeafSize || PieceLength % MerkleHasher.LeafSize != 0) return false;
-            int leavesPerPiece = PieceLength / MerkleHasher.LeafSize;
+            if (!IsV2PieceLength(PieceLength) || pieceLen <= 0 || pieceLen > PieceLength) return false;
             int actualLeaves = (pieceLen + MerkleHasher.LeafSize - 1) / MerkleHasher.LeafSize;
+            int leavesInTree = LeavesInPieceTree(index, actualLeaves);
             // Hash the 16 KiB leaves in BOUNDED-CONCURRENCY batches rather than firing all ~256 at once. A 4 MB
             // piece is 256 leaves; with MaxWebConns pieces verifying at once that was ~1024 SubtleCrypto ops +
             // Promise->Task bridges queued on the single WASM thread simultaneously, which starves the event
@@ -686,17 +686,7 @@ public partial class Torrent
                     int li = batchStart + j;
                     int leafStart = li * MerkleHasher.LeafSize;
                     int leafLen = Math.Min(MerkleHasher.LeafSize, pieceLen - leafStart);
-                    Uint8Array input;
-                    if (leafLen == MerkleHasher.LeafSize)
-                    {
-                        input = pieceData.SubArray(leafStart, leafStart + leafLen);
-                    }
-                    else
-                    {
-                        input = new Uint8Array(MerkleHasher.LeafSize);   // zero-filled tail pad
-                        using var tail = pieceData.SubArray(leafStart, leafStart + leafLen);
-                        input.Set(tail, 0);
-                    }
+                    var input = pieceData.SubArray(leafStart, leafStart + leafLen);   // a view, no copy
                     inputs[j] = input;
                     digests[j] = subtle.Digest("SHA-256", input);
                 }
@@ -726,13 +716,25 @@ public partial class Torrent
             }
             // The jagged split, separated from the tree it feeds - this is the copy under review.
             if (_vSw != null) { ZcSplitMs += _vSw.Elapsed.TotalMilliseconds; _vSw.Restart(); }
-            var root = MerkleHasher.ComputePieceRootFromLeafHashes(leafHashes, leavesPerPiece);
+            var root = MerkleHasher.ComputePieceRootFromLeafHashes(leafHashes, leavesInTree);
             if (_vSw != null) ZcTreeMs += _vSw.Elapsed.TotalMilliseconds;
             if (_wallSw != null) { ZcV2WallMs += _wallSw.Elapsed.TotalMilliseconds; ZcV2Pieces++; }
-            return root.AsSpan().SequenceEqual(expected);
+            if (root.AsSpan().SequenceEqual(expected)) return true;
+            // A torrent made here before 4.2.28? Only the end of a file differs.
+            int tail = pieceLen % MerkleHasher.LeafSize;
+            if (tail == 0 && actualLeaves == leavesInTree) return false;
+            if (tail != 0)
+            {
+                using var last = pieceData.SubArray(pieceLen - tail, pieceLen);
+                leafHashes[^1] = MerkleHasher.HashLeafBefore4228(last.ReadBytes());
+            }
+            return MerkleHasher.ComputePieceRootFromLeafHashes(leafHashes, leavesInTree, MerkleHasher.EmptyLeafBefore4228).AsSpan().SequenceEqual(expected);
         }
         else
         {
+            // A hybrid torrent that is checked by its v1 hashes: they cover the padding behind a file too.
+            using var padded = MetaVersion == 2 && V1PieceLengthAt(index) > pieceLen ? new Uint8Array(V1PieceLengthAt(index)) : null;
+            if (padded != null) { padded.Set(pieceData, 0); pieceData = padded; }
             // v1 / Phase 1 flat: single SHA-1 (20B) or SHA-256 (32B) over the whole piece.
             string alg = expected.Length == MerkleHasher.HashSize ? "SHA-256" : "SHA-1";
             using var hashAb = await subtle.Digest(alg, pieceData);
@@ -1155,7 +1157,13 @@ public partial class Torrent
             {
                 try
                 {
-                    var data = await _store.GetAsync(index, offset, length);
+                    // A v1 peer of a hybrid torrent asks for the zeros behind a file too (see V1PieceLengthAt). They are not stored.
+                    int content = PieceLengthAt(index);
+                    bool intoPadding = offset >= 0 && length > 0 && (long)offset + length > content && (long)offset + length <= V1PieceLengthAt(index);
+                    var data = !intoPadding ? await _store.GetAsync(index, offset, length)
+                        : offset >= content ? new byte[length]
+                        : await _store.GetAsync(index, offset, content - offset);
+                    if (intoPadding && data != null) Array.Resize(ref data, length);
                     if (data != null)
                     {
                         // Apply upload rate limiting if configured
@@ -1435,8 +1443,8 @@ public partial class Torrent
             layer,
             baseLayerLevel: pieceLayerLevel,
             index: req.Index,
-            length: (int)req.Length,
-            proofLayers: (int)req.ProofLayers,
+            length: (int)Math.Min(req.Length, int.MaxValue),
+            proofHashes: (int)Math.Min(Bep52WireMessages.ProofHashCount(req.Length, req.ProofLayers), int.MaxValue),
             expectedRoot: req.PiecesRoot);
     }
 
@@ -1515,6 +1523,7 @@ public partial class Torrent
         // Read each piece and hash its 16 KiB leaves. Leaves 0..fileLeafCount-1 are REAL;
         // MerkleProofBuilder handles padding to next-pow-2 at level 0 with PadHashAtLevel(0).
         var leafLayer = new byte[fileLeafCount][];
+        byte[]? shortLeaf = null;
         for (int pi = 0; pi < filePieceCount; pi++)
         {
             int gp = fileStartGlobalPiece + pi;
@@ -1529,16 +1538,21 @@ public partial class Torrent
                 int leafBytes = Math.Min(MerkleHasher.LeafSize, pieceData.Length - offsetInPiece);
                 if (leafBytes <= 0) break;
                 leafLayer[lj] = MerkleHasher.HashLeaf(pieceData.AsSpan(offsetInPiece, leafBytes));
+                if (leafBytes < MerkleHasher.LeafSize) shortLeaf = pieceData.AsSpan(offsetInPiece, leafBytes).ToArray();
             }
         }
 
-        return MerkleProofBuilder.Build(
+        (byte[][], byte[][])? Answer() => MerkleProofBuilder.Build(
             leafLayer,
             baseLayerLevel: 0,
             index: req.Index,
-            length: (int)req.Length,
-            proofLayers: (int)req.ProofLayers,
+            length: (int)Math.Min(req.Length, int.MaxValue),
+            proofHashes: (int)Math.Min(Bep52WireMessages.ProofHashCount(req.Length, req.ProofLayers), int.MaxValue),
             expectedRoot: req.PiecesRoot);
+        var answer = Answer();
+        if (answer != null || shortLeaf == null) return answer;
+        leafLayer[^1] = MerkleHasher.HashLeafBefore4228(shortLeaf); // a torrent made here before 4.2.28
+        return Answer();
     }
 
     /// <summary>
@@ -1547,7 +1561,7 @@ public partial class Torrent
     /// <list type="bullet">
     /// <item><c>MetaVersion = 2</c> (BEP 52 v2 / hybrid): the stored hash is the piece layer
     /// hash - the Merkle root over the piece's 16 KiB leaves, NOT a flat SHA-256 of the
-    /// whole piece. Recompute via <see cref="MerkleHasher.ComputePieceLayer"/> and compare.
+    /// whole piece. A hybrid torrent that came from a magnet link has no piece layers; its v1 hashes are used.
     /// Required for correctness when <see cref="PieceLength"/> &gt; 16 KiB: a flat SHA-256
     /// would always mismatch.</item>
     /// <item><c>MetaVersion = 0</c> (v1 / Phase 1): the stored hash is a flat 20-byte SHA-1
@@ -1604,6 +1618,20 @@ public partial class Torrent
     /// <summary>Set once SubtleCrypto hashing has failed, so the cost is paid at most once.</summary>
     private bool _subtleHashUnavailable;
 
+    private static bool IsV2PieceLength(int length) => length >= MerkleHasher.LeafSize && System.Numerics.BitOperations.IsPow2(length);
+
+    /// <summary>
+    /// How many leaves the hash tree over a piece has. A file that fits in one piece has no piece layer: the hash of its piece is the file's
+    /// root, over only as many leaves as the file needs. All other pieces have the full number.
+    /// </summary>
+    private int LeavesInPieceTree(int index, int leaves)
+    {
+        long start = (long)index * PieceLength;
+        return Files?.FirstOrDefault(f => f.Offset == start && f.Length > 0) is { } file && file.Length <= PieceLength
+            ? (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)leaves)
+            : PieceLength / MerkleHasher.LeafSize;
+    }
+
     internal async Task<bool> VerifyPieceHashAsync(int index, byte[] buf)
     {
         if (index < 0 || index >= _hashes.Length) return false;
@@ -1621,15 +1649,23 @@ public partial class Torrent
 
         var expected = _hashes[index];
 
-        if (MetaVersion == 2)
+        if (MetaVersion == 2 && expected.Length == MerkleHasher.HashSize)
         {
             // BEP 52 Merkle piece-layer hash.
-            if (expected.Length != MerkleHasher.HashSize) return false;
-            if (PieceLength < MerkleHasher.LeafSize || PieceLength % MerkleHasher.LeafSize != 0) return false;
-            var pieceLayer = MerkleHasher.ComputePieceLayer(buf, PieceLength);
-            if (pieceLayer.Length != 1) return false;
-            return pieceLayer[0].AsSpan().SequenceEqual(expected);
+            if (!IsV2PieceLength(PieceLength) || buf.Length == 0 || buf.Length > PieceLength) return false;
+            var leaves = new byte[(buf.Length + MerkleHasher.LeafSize - 1) / MerkleHasher.LeafSize][];
+            for (int i = 0; i < leaves.Length; i++)
+                leaves[i] = MerkleHasher.HashLeaf(buf.AsSpan(i * MerkleHasher.LeafSize, Math.Min(MerkleHasher.LeafSize, buf.Length - i * MerkleHasher.LeafSize)));
+            int leavesInTree = LeavesInPieceTree(index, leaves.Length);
+            if (MerkleHasher.ComputePieceRootFromLeafHashes(leaves, leavesInTree).AsSpan().SequenceEqual(expected)) return true;
+            // A torrent made here before 4.2.28? Only the end of a file differs.
+            int tail = buf.Length % MerkleHasher.LeafSize;
+            if (tail == 0 && leaves.Length == leavesInTree) return false;
+            if (tail != 0) leaves[^1] = MerkleHasher.HashLeafBefore4228(buf.AsSpan(buf.Length - tail));
+            return MerkleHasher.ComputePieceRootFromLeafHashes(leaves, leavesInTree, MerkleHasher.EmptyLeafBefore4228).AsSpan().SequenceEqual(expected);
         }
+        // A hybrid torrent that is checked by its v1 hashes: they cover the padding behind a file too.
+        if (MetaVersion == 2 && buf.Length < V1PieceLengthAt(index)) Array.Resize(ref buf, V1PieceLengthAt(index));
 
         // v1 / Phase 1: flat SHA-1 (20B) or SHA-256 (32B) per stored hash length.
         // Routed through WebTorrentClient.PieceHashEngine so a GPU-backed

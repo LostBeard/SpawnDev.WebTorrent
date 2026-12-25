@@ -93,8 +93,8 @@ public sealed class IncrementalMerkleHasher
     /// <c>Uint8Array</c> - so the leaf's bytes never have to enter the .NET heap. Only the 32-byte hash crosses.
     /// </summary>
     /// <remarks>
-    /// ⚠️ The caller must hash exactly what <see cref="Update"/> would: a full 16 KiB leaf as is, and the file's
-    /// final short leaf ZERO-PADDED to 16 KiB (<paramref name="leafContentBytes"/> is the real, unpadded length).
+    /// ⚠️ The caller must hash exactly what <see cref="Update"/> would: 16 KiB a leaf, and for the file's last one only the bytes that
+    /// are there (<paramref name="leafContentBytes"/>).
     /// Everything after that is the same code as <see cref="Update"/> + <see cref="Finish"/>, which is what makes
     /// a torrent built from leaf hashes byte-identical to one built from the bytes.
     /// Leaves must arrive in order, and a short leaf must be the last one.
@@ -131,16 +131,15 @@ public sealed class IncrementalMerkleHasher
         if (_finished) throw new InvalidOperationException($"{nameof(Finish)} may only be called once.");
         _finished = true;
 
-        // 1. Finalize the partial last leaf, if any, with zero padding out to 16 KiB.
+        // 1. Finalize the partial last leaf, if any: it covers only the bytes that are there.
         if (_currentLeafFill > 0)
         {
-            _currentLeaf.AsSpan(_currentLeafFill).Clear();
-            _currentPieceLeafHashes.Add(SHA256.HashData(_currentLeaf));
+            _currentPieceLeafHashes.Add(SHA256.HashData(_currentLeaf.AsSpan(0, _currentLeafFill)));
             _currentLeafFill = 0;
         }
 
         // 2. Empty-file edge case. BEP 52 doesn't define a canonical empty-file root; we
-        //    return the level-0 zero-pad hash for consistency with MerkleHasher.ComputeFileRoot.
+        //    return the level-0 pad hash for consistency with MerkleHasher.ComputeFileRoot.
         if (_totalBytes == 0)
         {
             return (MerkleHasher.PadHashAtLevel(0), Array.Empty<byte[]>());
@@ -170,7 +169,7 @@ public sealed class IncrementalMerkleHasher
         }
 
         // 4. Multi-piece file. Finalize the last partial piece by padding the remaining
-        //    leaf slots to leavesPerPiece with the level-0 zero-pad hash and computing the
+        //    leaf slots to leavesPerPiece with the level-0 pad hash and computing the
         //    root over them. Then roll piece roots up into the file root at the piece level.
         if (_currentPieceLeafHashes.Count > 0)
         {

@@ -41,7 +41,7 @@ public abstract partial class WebTorrentTestBase
 
         var wire = TorrentV2CoordTests_AttachHandshakedWire(torrent, out var sentFrames);
 
-        var req = new Bep52WireMessages.HashRequest(fileRoot, (uint)pieceLayerLevel, 0, 4, 1);
+        var req = new Bep52WireMessages.HashRequest(fileRoot, (uint)pieceLayerLevel, 0, 4, 2);
         wire.DataReceived(TorrentV2CoordTests_MakeMessage(Bep52WireMessages.MessageIdHashRequest, Bep52WireMessages.Encode(req)));
 
         var hashesFrame = sentFrames.FirstOrDefault(f => f.Length > 4 && f[4] == Bep52WireMessages.MessageIdHashes);
@@ -63,7 +63,7 @@ public abstract partial class WebTorrentTestBase
         var torrent = TorrentV2CoordTests_MakeV2Torrent(fileSize: 8 * 65536, pieceSize: 65536);
         var wire = TorrentV2CoordTests_AttachHandshakedWire(torrent, out var sentFrames);
 
-        var req = new Bep52WireMessages.HashRequest(new byte[32], 2, 0, 4, 1);
+        var req = new Bep52WireMessages.HashRequest(new byte[32], 2, 0, 4, 2);
         wire.DataReceived(TorrentV2CoordTests_MakeMessage(Bep52WireMessages.MessageIdHashRequest, Bep52WireMessages.Encode(req)));
 
         var rejectFrame = sentFrames.FirstOrDefault(f => f.Length > 4 && f[4] == Bep52WireMessages.MessageIdHashReject);
@@ -107,15 +107,15 @@ public abstract partial class WebTorrentTestBase
             Buffer.BlockCopy(pieceLayerConcat, i * 32, pieceLayer[i], 0, 32);
         }
         var built = MerkleProofBuilder.Build(
-            pieceLayer, pieceLayerLevel, index: 0, length: 4, proofLayers: 1, expectedRoot: fileRoot)!.Value;
+            pieceLayer, pieceLayerLevel, index: 0, length: 4, proofHashes: 1, expectedRoot: fileRoot)!.Value;
         var hashList = new byte[built.baseLayer.Length + built.proof.Length][];
         Array.Copy(built.baseLayer, 0, hashList, 0, built.baseLayer.Length);
         Array.Copy(built.proof, 0, hashList, built.baseLayer.Length, built.proof.Length);
 
-        var req = new Bep52WireMessages.HashRequest(fileRoot, (uint)pieceLayerLevel, 0, 4, 1);
+        var req = new Bep52WireMessages.HashRequest(fileRoot, (uint)pieceLayerLevel, 0, 4, 2);
         var reqTask = torrent.V2HashCoord!.RequestAsync(req, send: _ => Task.CompletedTask);
 
-        var hashesMsg = new Bep52WireMessages.Hashes(fileRoot, (uint)pieceLayerLevel, 0, 4, 1, hashList);
+        var hashesMsg = new Bep52WireMessages.Hashes(fileRoot, (uint)pieceLayerLevel, 0, 4, 2, hashList);
         wireB.DataReceived(TorrentV2CoordTests_MakeMessage(Bep52WireMessages.MessageIdHashes, Bep52WireMessages.Encode(hashesMsg)));
 
         var result = await reqTask.WaitAsync(TimeSpan.FromSeconds(2));
@@ -131,10 +131,10 @@ public abstract partial class WebTorrentTestBase
         var fileRoot = torrent.FileRoots[0];
         var wire = TorrentV2CoordTests_AttachHandshakedWire(torrent, out _);
 
-        var req = new Bep52WireMessages.HashRequest(fileRoot, 2, 0, 4, 1);
+        var req = new Bep52WireMessages.HashRequest(fileRoot, 2, 0, 4, 2);
         var reqTask = torrent.V2HashCoord!.RequestAsync(req, send: _ => Task.CompletedTask);
 
-        var reject = new Bep52WireMessages.HashReject(fileRoot, 2, 0, 4, 1);
+        var reject = new Bep52WireMessages.HashReject(fileRoot, 2, 0, 4, 2);
         wire.DataReceived(TorrentV2CoordTests_MakeMessage(Bep52WireMessages.MessageIdHashReject, Bep52WireMessages.Encode(reject)));
 
         try { await reqTask; }
@@ -156,7 +156,7 @@ public abstract partial class WebTorrentTestBase
     public async Task TorrentV2Coord_RequestV2HashesAsync_ThrowsWhenNoWireAvailable()
     {
         var torrent = TorrentV2CoordTests_MakeV2Torrent(fileSize: 8 * 65536, pieceSize: 65536);
-        var req = new Bep52WireMessages.HashRequest(torrent.FileRoots[0], 2, 0, 4, 1);
+        var req = new Bep52WireMessages.HashRequest(torrent.FileRoots[0], 2, 0, 4, 2);
         try { await torrent.RequestV2HashesAsync(req); }
         catch (InvalidOperationException) { await Task.CompletedTask; return; }
         throw new Exception("expected InvalidOperationException when no wire available");
@@ -200,7 +200,7 @@ public abstract partial class WebTorrentTestBase
         }
 
         var fileRoot = t.FileRoots[0];
-        var req = new Bep52WireMessages.HashRequest(fileRoot, BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 2);
+        var req = new Bep52WireMessages.HashRequest(fileRoot, BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 3);
 
         var payload = await t.TryBuildV2HashesPayloadAsync(req);
         if (payload is null) throw new Exception("leaf-level request must be served when all pieces are stored");
@@ -236,7 +236,7 @@ public abstract partial class WebTorrentTestBase
         }
 
         var fileRoot = t.FileRoots[0];
-        var req = new Bep52WireMessages.HashRequest(fileRoot, BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 2);
+        var req = new Bep52WireMessages.HashRequest(fileRoot, BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 3);
         var payload = await t.TryBuildV2HashesPayloadAsync(req);
         if (payload is not null)
             throw new Exception("leaf-level must refuse when pieces are missing - can't re-hash what we don't have");

@@ -19,7 +19,7 @@ public abstract partial class WebTorrentTestBase
         var root = MerkleProofBuilderTests_ComputeRootAtLevel(leaves, level: 0);
 
         var result = MerkleProofBuilder.Build(
-            leaves, baseLayerLevel: 0, index: 0, length: 2, proofLayers: 1, expectedRoot: root);
+            leaves, baseLayerLevel: 0, index: 0, length: 2, proofHashes: 1, expectedRoot: root);
 
         if (result is null) throw new Exception("Build must succeed for a valid request");
         var (baseLayer, proof) = result.Value;
@@ -37,7 +37,7 @@ public abstract partial class WebTorrentTestBase
         var root = MerkleProofBuilderTests_ComputeRootAtLevel(leaves, level: 0);
 
         var result = MerkleProofBuilder.Build(
-            leaves, baseLayerLevel: 0, index: 2, length: 2, proofLayers: 1, expectedRoot: root);
+            leaves, baseLayerLevel: 0, index: 2, length: 2, proofHashes: 1, expectedRoot: root);
 
         if (result is null) throw new Exception("Build must succeed for right-half request");
         var (baseLayer, proof) = result.Value;
@@ -53,7 +53,7 @@ public abstract partial class WebTorrentTestBase
         var root = MerkleProofBuilderTests_ComputeRootAtLevel(leaves, level: 0);
 
         var result = MerkleProofBuilder.Build(
-            leaves, baseLayerLevel: 0, index: 4, length: 2, proofLayers: 2, expectedRoot: root);
+            leaves, baseLayerLevel: 0, index: 4, length: 2, proofHashes: 2, expectedRoot: root);
 
         if (result is null) throw new Exception("Build must succeed for middle-range request");
         var (baseLayer, proof) = result.Value;
@@ -64,13 +64,13 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod]
-    public async Task MerkleProofBuilder_8Pieces_FullLayer_ProofLayers0_VerifiesRoundTrip()
+    public async Task MerkleProofBuilder_8Pieces_FullLayer_NoProof_VerifiesRoundTrip()
     {
         var leaves = MerkleProofBuilderTests_BuildPieceLayer(8, seed: 4);
         var root = MerkleProofBuilderTests_ComputeRootAtLevel(leaves, level: 0);
 
         var result = MerkleProofBuilder.Build(
-            leaves, baseLayerLevel: 0, index: 0, length: 8, proofLayers: 0, expectedRoot: root);
+            leaves, baseLayerLevel: 0, index: 0, length: 8, proofHashes: 0, expectedRoot: root);
 
         if (result is null) throw new Exception("Build must succeed for full-layer request");
         var (baseLayer, proof) = result.Value;
@@ -91,7 +91,7 @@ public abstract partial class WebTorrentTestBase
         var root = MerkleProofBuilderTests_ComputeRootAtLevel(padded, level: 0);
 
         var result = MerkleProofBuilder.Build(
-            leaves, baseLayerLevel: 0, index: 0, length: 2, proofLayers: 1, expectedRoot: root);
+            leaves, baseLayerLevel: 0, index: 0, length: 2, proofHashes: 1, expectedRoot: root);
 
         if (result is null) throw new Exception("Build must handle non-power-of-2 piece counts via pad propagation");
         var (baseLayer, proof) = result.Value;
@@ -108,7 +108,7 @@ public abstract partial class WebTorrentTestBase
         var root = MerkleProofBuilderTests_ComputeRootAtLevel(pieceLayerHashes, level);
 
         var result = MerkleProofBuilder.Build(
-            pieceLayerHashes, baseLayerLevel: level, index: 0, length: 4, proofLayers: 1, expectedRoot: root);
+            pieceLayerHashes, baseLayerLevel: level, index: 0, length: 4, proofHashes: 1, expectedRoot: root);
 
         if (result is null) throw new Exception("Build must succeed at piece-layer level");
         var (baseLayer, proof) = result.Value;
@@ -120,12 +120,17 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod]
-    public async Task MerkleProofBuilder_ReturnsNull_ForLengthBelow2()
+    public async Task MerkleProofBuilder_SingleHash_VerifiesRoundTrip()
     {
         var leaves = MerkleProofBuilderTests_BuildPieceLayer(4, seed: 7);
         var root = MerkleProofBuilderTests_ComputeRootAtLevel(leaves, level: 0);
-        if (MerkleProofBuilder.Build(leaves, 0, 0, 1, 2, root) is not null)
-            throw new Exception("length=1 should return null (spec: length >= 2)");
+        // The standard asks for at least two at a time; libtorrent asks for one when a single piece is left over.
+        for (ulong i = 0; i < 4; i++)
+        {
+            var one = MerkleProofBuilder.Build(leaves, 0, i, 1, 2, root);
+            if (one is null || one.Value.baseLayer.Length != 1 || one.Value.proof.Length != 2) throw new Exception($"hash {i} alone was not answered with 1 + 2 hashes");
+            if (!MerkleProofVerifier.Verify(root, i, one.Value.baseLayer, one.Value.proof)) throw new Exception($"the answer for hash {i} alone does not lead to the root");
+        }
         if (MerkleProofBuilder.Build(leaves, 0, 0, 0, 2, root) is not null)
             throw new Exception("length=0 should return null");
         await Task.CompletedTask;
@@ -154,14 +159,15 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod]
-    public async Task MerkleProofBuilder_ReturnsNull_ForWrongProofLayerCount()
+    public async Task MerkleProofBuilder_ProofHashCount_FewerAnswered_MoreRefused()
     {
         var leaves = MerkleProofBuilderTests_BuildPieceLayer(4, seed: 10);
         var root = MerkleProofBuilderTests_ComputeRootAtLevel(leaves, level: 0);
-        if (MerkleProofBuilder.Build(leaves, 0, 0, 2, 0, root) is not null)
-            throw new Exception("4-leaf len=2 needs 1 proof layer, 0 should be rejected");
+        // A peer that knows the upper part of the tree asks for fewer; there is nothing above the root.
+        var fewer = MerkleProofBuilder.Build(leaves, 0, 0, 2, 0, root);
+        if (fewer is null || fewer.Value.baseLayer.Length != 2 || fewer.Value.proof.Length != 0) throw new Exception("a request without a proof was not answered with the two hashes alone");
         if (MerkleProofBuilder.Build(leaves, 0, 0, 2, 2, root) is not null)
-            throw new Exception("too-many proof layers should be rejected");
+            throw new Exception("too many proof hashes should be rejected");
         await Task.CompletedTask;
     }
 
@@ -201,7 +207,7 @@ public abstract partial class WebTorrentTestBase
 
         var result = MerkleProofBuilder.Build(
             pieceLayer, baseLayerLevel: pieceLayerLevel,
-            index: 0, length: 4, proofLayers: 1,
+            index: 0, length: 4, proofHashes: 1,
             expectedRoot: fileRoot);
 
         if (result is null) throw new Exception("real-file piece-layer Build must succeed");

@@ -12,12 +12,12 @@ namespace SpawnDev.WebTorrent.Demo.Shared;
 /// </remarks>
 public abstract partial class WebTorrentTestBase
 {
-    private WebTorrentClient MakeRootedClient(string root, TorrentStorageLayout layout = TorrentStorageLayout.PieceFiles) => new(new WebTorrentClientOptions
+    private WebTorrentClient MakeRootedClient(string root, TorrentStorageLayout layout = TorrentStorageLayout.PieceFiles, bool webSeeds = false) => new(new WebTorrentClientOptions
     {
         AsyncFileSystem = Client.AsyncFileSystem ?? throw new UnsupportedTestException("no AsyncFileSystem on the shared client"),
         StorageRoot = root,
         StorageLayout = layout,
-        EnableTrackers = false, EnableDht = false, EnableLsd = false, EnableUtPex = false, EnableWebSeeds = false,
+        EnableTrackers = false, EnableDht = false, EnableLsd = false, EnableUtPex = false, EnableWebSeeds = webSeeds,
         DefaultTrackers = System.Array.Empty<string>(),
     });
 
@@ -119,20 +119,12 @@ public abstract partial class WebTorrentTestBase
             var leech = leechClient.Add(seed.TorrentFileBytes!);
             var key = leech.PersistKey!;
 
-            // A real WebRTC pair inside this page: host candidates only, signalled directly.
-            var a = new RtcPeer(initiator: true, iceServers: System.Array.Empty<string>());
-            var b = new RtcPeer(initiator: false, iceServers: System.Array.Empty<string>());
-            a.OnSignal += d => _ = b.Signal(d);
-            b.OnSignal += d => _ = a.Signal(d);
-            leech.AddPeer(a);
-            seed.AddPeer(b);
-            await b.InitAsync();
-            await a.InitAsync();
+            var state = await ConnectInPage(leech, seed);
 
             // Remove once the download is under way and well short of done.
             var until = DateTime.UtcNow.AddSeconds(60);
             while (leech.CompletedPieces < 16 && DateTime.UtcNow < until) await Task.Delay(20);
-            if (leech.CompletedPieces < 16) throw new Exception($"fixture: the download never got going ({leech.CompletedPieces} pieces in 60 s)");
+            if (leech.CompletedPieces < 16) throw new Exception($"fixture: the download never got going in 60 s ({state()})");
             if (leech.Done) throw new Exception("fixture: the download finished before remove started, so this cannot test the race");
             int atRemove = leech.CompletedPieces;
             await leechClient.RemoveWithDataAsync(leech);

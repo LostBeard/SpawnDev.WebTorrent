@@ -9,7 +9,9 @@ SpawnDev.WebTorrent ships full BEP 52 v2 support: creator, parser, magnet URIs, 
 v1 torrents hash the bencoded info dict with SHA-1 and each piece with a flat SHA-1 over the piece's bytes. v2 replaces both:
 
 - **Info hash is SHA-256** of the v2 info dict (urn:btmh: multihash in magnet URIs)
-- **Piece hashes are Merkle roots** over 16 KiB leaves (not flat hashes of the whole piece)
+- **Piece hashes are Merkle roots** over 16 KiB leaves (not flat hashes of the whole piece). The last leaf of a file covers only the bytes that are there; in
+  the place of a leaf beyond the end of the file stand 32 zero bytes
+- **Every file starts on a piece boundary.** The last piece of every file can be shorter, not only the last one of the torrent
 - **File Merkle roots** enable per-file verification independent of piece size, and let peers request partial hash trees to verify out-of-order blocks
 
 The headline consumer wins: SHA-1 collision safety, per-file integrity, and the ability to verify smaller chunks than a piece.
@@ -72,13 +74,17 @@ Critical correctness: a v2 torrent's stored "piece hash" is the **Merkle root ov
 
 `Torrent.VerifyPieceHash` (internal, test-visible) branches on `MetaVersion`:
 
-```csharp
-if (MetaVersion == 2) {
-    var pieceLayer = MerkleHasher.ComputePieceLayer(buf, PieceLength);
-    return pieceLayer[0].AsSpan().SequenceEqual(expected);  // Merkle root
-}
-// v1 / Phase 1: flat SHA-1 (20B) or flat SHA-256 (32B) by length
-```
+- **v2, 32-byte hash:** the Merkle root over the piece's leaves. A file that fits in one piece has no piece layer: its root is the hash of its piece, over only as
+  many leaves as the file needs (rounded up to a power of two). All other pieces have `PieceLength / 16 KiB` leaves.
+- **hybrid, 20-byte hash:** the v1 SHA-1 over the piece and the zeros behind the end of the file. Used when the torrent came without good piece layers, for example from a
+  magnet link.
+- **v1:** flat SHA-1 (20 bytes) or flat SHA-256 (32 bytes) by length.
+
+The `piece layers` of a .torrent are outside the info dict, so the info hash says nothing about them. They are checked against the file's root when the torrent is
+parsed. A v2-only torrent with wrong ones is refused.
+
+Torrents made with 4.2.27 or older have other hashes at the end of a file (it was hashed as if it went on with zeros). They are still accepted, served and
+checked, but only by this library.
 
 Consumers don't need to call this directly - it runs automatically on piece arrival in `Torrent.Download.cs`.
 
@@ -96,15 +102,19 @@ Payload layout (`Bep52WireMessages.cs`):
 
 ```
 hash_request / hash_reject:   [pieces_root:32][base_layer:u32 BE][index:u32 BE][length:u32 BE][proof_layers:u32 BE]  = 48 bytes
-hashes:                       <header 48 bytes> [hash_0:32][hash_1:32]...  (length + proof_layers entries)
+hashes:                       <header 48 bytes> [hash_0:32][hash_1:32]...  (length + number of proof hashes)
 ```
+
+`proof_layers` counts the layers above the requested one. Those that follow from the requested hashes are counted and not sent, so the number of proof hashes is
+`max(0, proof_layers - log2(length) + 1)` (`Bep52WireMessages.ProofHashCount`). To get everything up to the root of a row of `n` hashes (a power of two), ask for
+`log2(n) - 1` proof layers.
 
 ### Serving a hash_request (seed path)
 
 `V2HashRequestCoordinator` (allocated per v2 torrent, auto-hooked to every peer Wire by `Torrent.OnWireWithMetadata`) routes incoming `hash_request` to `Torrent.OnV2HashRequest`, which:
 
 1. Looks up the requested `pieces_root` in our `PieceLayers` dict
-2. Hands the base-layer range + requested proof layers to `MerkleProofBuilder.Build`
+2. Hands the base-layer range + the number of proof hashes to `MerkleProofBuilder.Build`
 3. Replies with a `hashes` message, or `hash_reject` if we don't hold that root / the request is malformed
 
 Both layers are served: `base_layer == pieceLayerLevel` returns piece-layer hashes (the common case for v2-only magnet bootstrap or re-verification), and `base_layer == 0` returns 16 KiB leaf hashes by re-hashing the corresponding piece content from our chunk store. Malformed or unknown-root requests return `hash_reject` rather than stalling.
@@ -120,7 +130,7 @@ var req = new Bep52WireMessages.HashRequest(
     BaseLayer: (uint)pieceLayerLevel,
     Index: 0,
     Length: 4,
-    ProofLayers: 1);
+    ProofLayers: 2);   // of a file with 8 pieces: one proof hash, up to the root
 
 byte[][] verifiedHashes = await torrent.RequestV2HashesAsync(req);
 // coordinator correlates the response on any connected wire, runs MerkleProofVerifier,
@@ -129,17 +139,28 @@ byte[][] verifiedHashes = await torrent.RequestV2HashesAsync(req);
 
 Timeout defaults to 15 seconds (configurable on the coordinator). The send callback is the chosen peer's `Wire.SendHashRequest`; the response can arrive on ANY peer wire (coordinator key is `(pieces_root, base_layer, index, length)`, peer-agnostic).
 
+### Magnet links with only a v2 hash
+
+The info dict has one root per file, not the hashes of the pieces. `Torrent` asks the peer it got the info dict from for them, up to 512 at a time, and has metadata
+once they lead to the roots. A peer that does not have them yet is asked again.
+
 ## Interop with v1-only peers
 
 Hybrid torrents are bit-compatible with v1-only clients. A v1 peer sees only the v1 keys in the info dict (`pieces`, `piece length`, `files`) and exchanges pieces via classic BEP 3 wire messages. The v2 peer-wire extension messages (21/22/23) are core-protocol but a v1-only peer will treat them as unknown messages and drop them - the handler in `Wire.cs` catches `ArgumentException` from the decoder and falls through to `OnUnknownMessage`, so malformed or unexpected input never crashes the wire.
 
 A v2 peer connected to a v1 peer simply never issues `hash_request` against it (v1 peer doesn't advertise v2 support), and the torrent's download pipeline uses the stored piece-layer hashes populated at parse time.
 
+In a hybrid torrent of several files the space between two files is a pad file for v1 clients. They ask for its zeros as part of the piece and get them; nothing is stored for it.
+
 ## Test coverage
 
 All v2 paths are exercised on **both** desktop .NET and Blazor WASM via `WebTorrentTestBase` partials in `SpawnDev.WebTorrent.Demo.Shared` (e.g. `WebTorrentTestBase.Bep52V2Tests.cs`), driven by PlaywrightMultiTest so every test runs through both runtimes. The historical NUnit-only `SpawnDev.WebTorrent.Tests` project was retired 2026-04-23 — every former NUnit test now lives in the shared base class. Browser behavior matches desktop byte-for-byte on the hashing / encoding / decoding paths and state-for-state on the coordinator.
 
 Key tests:
+
+- `V2RulesTests` - the ones that compare with something else than our own code: torrents made by libtorrent (its piece hashes lead to its roots, and the same content gives the
+  same info dict), known hashes from another implementation, hash requests as libtorrent sends them, and torrents of several files moved between two clients in every
+  storage layout
 
 - `MerkleHasherTests` - 29 tests including piece-size invariance (a file's root must be the same whether computed with 16 KiB or 128 KiB pieces - catches pad-hash bugs invisible on a self-round-trip)
 - `MerkleProofVerifierTests` - 13 tests including 8-leaf middle-range (exercises two-level proof with alternating sibling placement)
@@ -153,7 +174,8 @@ Total BEP 52-specific tests: **~180** across NUnit (desktop) and SpawnDev.UnitTe
 
 ## External-client interop
 
-All four interop paths PASS as of 2026-04-25:
+All four interop paths passed on 2026-04-25. ⚠️ With a file of exactly 1 MiB: for such a size the hashes were right before 4.2.28 too, for nearly all others
+they were not. These scripts have not been run again since.
 
 - **JS WebTorrent (v1) ↔ SpawnDev.WebTorrent.** Round-trips between the official JS WebTorrent library and `SpawnDev.WebTorrent.Demo` through `hub.spawndev.com:44365/announce`. Locked by `interop_test/js_webtorrent_liveswarm.cs` (Node.js `webtorrent@^2` + `@roamhq/wrtc` seeds; SpawnDev.WebTorrent C# leeches via local SpawnDev.RTC tracker + WebRTC; 1 MiB SHA-256 byte-identical).
 - **qBittorrent / libtorrent 2.0 (v1 + pure v2 + hybrid) static interop.** `interop_test/qbittorrent_interop.cs` adds the SpawnDev-generated `.torrent` to qBittorrent, force-rechecks, asserts 100% completion + matching v1 / v2 info hashes. All three formats green.
@@ -164,7 +186,9 @@ All four interop paths PASS as of 2026-04-25:
 
 ## Known limitations
 
-- **Pure-v2-only multi-file downloads via the global-piece-index download engine.** Torrents created with `MetaVersion=2, Hybrid=false` and multiple files parse correctly (metadata, file tree, per-file roots, piece layers) and download correctly through the production paths shipped in 3.1.3-rc.20+ (pure-v2 dedup, persist/restore, service-worker streaming, HTTP file browser keyed on `WireInfoHashHex`). The Phase 3 followup ("per-file piece indexing inside the global download engine") was completed for the consumer-visible paths; the only remaining edge is direct global-piece-index API callers, who should use `Torrent.Files[i].ReadAsync` instead.
+- A hash request for a layer between the leaves and the pieces is refused.
+- `CreateFromBlobsAsync` and `CreateFromFilePathsAsync` make v1 torrents only. For v2 and hybrid torrents of several files use
+  `CreateFromMultipleStreamsAsync` or `CreateFromMultipleFiles`.
 
 ## File reference
 

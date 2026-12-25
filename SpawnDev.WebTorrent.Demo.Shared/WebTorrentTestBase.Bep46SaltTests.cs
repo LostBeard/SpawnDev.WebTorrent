@@ -179,7 +179,7 @@ public abstract partial class WebTorrentTestBase
         }
     }
 
-    [TestMethod(RetryCount = 2)]
+    [TestMethod]
     public async Task Bep46_Loopback_RepublishAsync_KeepsSomeoneElsesItemAliveAfterItsCreatorIsGone()
     {
         if (OperatingSystem.IsBrowser()) return;
@@ -229,6 +229,7 @@ public abstract partial class WebTorrentTestBase
             await b.DisposeAsync();                                // the relay goes too: now only what it WROTE to C is left
             nodes.Remove(b);
             await Introduce(c, 2, d, 3);                          // D knows only C
+            await V2WaitFor(() => d.NodeCount > 0, 10, () => "D does not know C 10 s after they were introduced");   // a lookup ends at once when no node is known
             var late = d.CreateMutableItems(verifier);
             var found = await late.GetAsync(signer.PublicKey, salt);
             if (found == null) throw new Exception("after the creator and the relay left, a node that knows only C could not find the item: the republish did not reach C");

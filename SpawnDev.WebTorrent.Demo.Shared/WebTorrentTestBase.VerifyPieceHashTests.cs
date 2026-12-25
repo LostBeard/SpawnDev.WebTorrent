@@ -77,7 +77,7 @@ public abstract partial class WebTorrentTestBase
     public async Task VerifyPieceHash_V2_SinglePieceFile_FlatSha256EqualsMerkle()
     {
         // Boundary case: when pieceLength == leafSize (16 KiB), there's exactly one leaf
-        // per piece and Merkle root == SHA-256(padded leaf). Both MetaVersion paths happen
+        // per piece and Merkle root == SHA-256(leaf). Both MetaVersion paths happen
         // to agree for this shape, so v1 Phase 1 code remains compatible here.
         int pieceLen = MerkleHasher.LeafSize;
         var pieceData = VerifyPieceHashTests_MakeData(pieceLen, seed: 4004);
@@ -93,17 +93,17 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod]
-    public async Task VerifyPieceHash_V2_PartialLastPiece_ZeroPadMerkleVerifies()
+    public async Task VerifyPieceHash_V2_PartialLastPiece_Verifies()
     {
-        // BEP 52 pads the last partial piece's leaves with zero-pad to leavesPerPiece. The
-        // creator does it, and VerifyPieceHash must do the same via ComputePieceLayer.
+        // The last leaf covers only the bytes that are there, and the leaves beyond the end of the file count as zero bytes.
+        // The creator does it, and VerifyPieceHash must do the same.
         int pieceLen = 65536;
-        var partialData = VerifyPieceHashTests_MakeData(20_000, seed: 4005); // just under 2 leaves
+        var partialData = VerifyPieceHashTests_MakeData(20_000, seed: 4005); // 2 leaves, the second one short
         var piecePath = MerkleHasher.ComputePieceLayer(partialData, pieceLen)[0];
 
         var torrent = VerifyPieceHashTests_MakeTorrent(metaVersion: 2, pieceLength: pieceLen, hashes: new[] { piecePath });
         if (!await torrent.VerifyPieceHashAsync(0, partialData))
-            throw new Exception("Partial last piece should verify with zero-padded Merkle");
+            throw new Exception("Partial last piece should verify");
         await Task.CompletedTask;
     }
 

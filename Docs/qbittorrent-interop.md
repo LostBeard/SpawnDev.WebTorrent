@@ -62,7 +62,7 @@ cd D:\users\tj\Projects\SpawnDev.WebTorrent\SpawnDev.WebTorrent\interop_test
 dotnet run gen_qbittorrent_test.cs
 ```
 
-This generates `output/payload.bin` (1 MiB deterministic content) plus three `.torrent` files (`spawndev_v1.torrent`, `spawndev_v2.torrent`, `spawndev_hybrid.torrent`). The payload uses a fixed seed so hashes are deterministic across runs.
+This generates `output/payload.bin` (1 MiB and 12,345 bytes, deterministic; not a round size, because with one the v2 hashes were right even while the end of a file was hashed wrongly, fixed in 4.2.28) plus three `.torrent` files (`spawndev_v1.torrent`, `spawndev_v2.torrent`, `spawndev_hybrid.torrent`). The payload uses a fixed seed so hashes are deterministic across runs.
 
 ### Per-test-run (both tests)
 

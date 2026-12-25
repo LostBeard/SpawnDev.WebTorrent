@@ -121,37 +121,34 @@ public abstract partial class WebTorrentTestBase
     }
 
     [TestMethod]
-    public async Task UtMetadataV2_V1PeerMismatch_Skipped()
+    public async Task UtMetadataV2_PeerThatDoesNotSayV2_IsAsked()
     {
-        // We're v2, peer only advertises v1 (no metadata_version key). Extension warns and
-        // does not start fetching, as requesting would produce a v1 dict that fails SHA-256.
+        // "metadata_version" is our own key: no other client sends it. The peer was reached by the v2 info hash, so it has that info dict, and
+        // what it sends is checked by its SHA-256. (Until 4.2.27 such a peer was not asked: no v2-only magnet link worked with another client.)
         var (peerA, peerB) = UtMetadataV2Tests_CreateConnectedPair();
         var realV2InfoDict = UtMetadataV2Tests_MakeFakeInfoDict(seed: 6105);
         var v2Hash = Convert.ToHexString(SHA256.HashData(realV2InfoDict)).ToLowerInvariant();
 
-        // Seeder is v1-only (default MetadataVersion = 1)
+        // The seeder says nothing about v2 (default MetadataVersion = 1)
         var v1Seed = new UtMetadataExtension(realV2InfoDict); // no MetadataVersion set
         peerA.Use(v1Seed);
         v1Seed.SetWire(peerA);
 
-        // Fetcher is v2
-        var fetch = new UtMetadataExtension() { MetadataVersion = 2, V2InfoHashHex = v2Hash };
-        string? warning = null;
-        fetch.OnWarning += msg => warning = msg;
+        // Fetcher is v2. It asks when both handshakes are through: on this link a send runs straight into the other side, as above.
+        var fetch = new UtMetadataExtension() { MetadataVersion = 2, V2InfoHashHex = v2Hash, AutoFetchOnHandshake = false };
         byte[]? received = null;
         fetch.OnMetadata += bytes => received = bytes;
         peerB.Use(fetch);
         fetch.SetWire(peerB);
 
         await UtMetadataV2Tests_PerformHandshakes(peerA, peerB);
-        await Task.Delay(300);
+        fetch.Fetch();
+        for (int i = 0; i < 100 && received is null; i++) await Task.Delay(50);
 
-        // Fetcher should have warned and NOT received anything (v1 seed's info dict
-        // would fail our v2 SHA-256 verification anyway).
-        if (received is not null)
-            throw new Exception("fetcher must not receive metadata from v1 peer when we are v2");
+        if (received is null) throw new Exception("the metadata of a peer that does not say v2 was not fetched");
+        if (!received.AsSpan().SequenceEqual(realV2InfoDict)) throw new Exception("other metadata arrived than the peer has");
         if (fetch.PeerMetadataVersion != 1)
-            throw new Exception($"fetcher should see peer as v1, got PeerMetadataVersion={fetch.PeerMetadataVersion}");
+            throw new Exception($"the peer said nothing of v2, got PeerMetadataVersion={fetch.PeerMetadataVersion}");
     }
 
     [TestMethod]

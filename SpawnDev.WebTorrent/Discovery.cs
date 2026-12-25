@@ -129,7 +129,8 @@ public class Discovery : IAsyncDisposable
                 Action announceHandler = () =>
                 {
                     if (Destroyed) return;
-                    _ = AnnounceWebSocketAsync(tracker, GetPeriodicOptions());
+                    // Once, not twice: each announce makes up to five connections.
+                    if (!tracker.TakeWaitingAnnounce(infoHash)) _ = AnnounceWebSocketAsync(tracker, GetPeriodicOptions());
                     OnTrackerAnnounce?.Invoke();
                 };
                 tracker.OnAnnounce += announceHandler;

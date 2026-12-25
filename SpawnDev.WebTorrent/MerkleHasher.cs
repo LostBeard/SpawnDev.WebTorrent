@@ -11,9 +11,13 @@ namespace SpawnDev.WebTorrent;
 /// Key invariants:
 /// - Leaf size is always 16 KiB (<see cref="LeafSize"/>), regardless of piece size.
 /// - Piece size must be a power-of-two multiple of the leaf size (16 KiB, 32 KiB, 64 KiB, 128 KiB, ...).
-/// - Final leaf of a file is zero-padded to 16 KiB if the file does not end on a leaf boundary.
-/// - Non-power-of-two leaf counts are padded to the next power of two using zero-propagated
-///   pad hashes (see <see cref="PadHashAtLevel"/>).
+/// - The last leaf of a file covers only the bytes that are there; it is not filled up to 16 KiB.
+/// - Leaves beyond the end of the file count as 32 zero bytes, NOT as the hash of a block of zeros
+///   (see <see cref="PadHashAtLevel"/>).
+/// <para>
+/// ⚠️ Until 4.2.27 both of these were done the other way, so almost every v2 or hybrid torrent made here has file roots that no other client
+/// accepts. <see cref="Torrent"/> still accepts such a torrent; nothing makes one any more.
+/// </para>
 /// </summary>
 public static class MerkleHasher
 {
@@ -26,9 +30,9 @@ public static class MerkleHasher
     private static readonly byte[][] _padHashCache = new byte[64][]; // supports trees up to 2^64 leaves, way beyond practical
 
     /// <summary>
-    /// Returns the canonical zero-pad hash for the given Merkle-tree level. Level 0 is the leaf
-    /// level (SHA-256 of 16 KiB of zero bytes). Each higher level is SHA-256 of two copies of
-    /// the previous level's pad hash concatenated. Values are memoized.
+    /// What stands in a file's hash tree for the parts beyond the end of the file. At level 0, the leaves, 32 zero bytes (BEP 52: "the
+    /// remaining leaf hashes beyond the end of the file ... are set to zero"). Each higher level is SHA-256 of two copies of
+    /// the level below. Values are memoized.
     /// </summary>
     public static byte[] PadHashAtLevel(int level)
     {
@@ -41,7 +45,7 @@ public static class MerkleHasher
         byte[] computed;
         if (level == 0)
         {
-            computed = SHA256.HashData(new byte[LeafSize]);
+            computed = new byte[HashSize];
         }
         else
         {
@@ -57,20 +61,32 @@ public static class MerkleHasher
     }
 
     /// <summary>
-    /// Hashes a single 16 KiB leaf. If <paramref name="leafContent"/> is shorter than 16 KiB
-    /// (only valid for the last leaf of a file), the remainder is zero-padded before hashing.
+    /// Hashes a single leaf: 16 KiB, or what is left of the file for its last one.
     /// </summary>
     public static byte[] HashLeaf(ReadOnlySpan<byte> leafContent)
     {
         if (leafContent.Length > LeafSize)
             throw new ArgumentException($"Leaf content exceeds {LeafSize} bytes.", nameof(leafContent));
-        if (leafContent.Length == LeafSize)
-            return SHA256.HashData(leafContent);
+        return SHA256.HashData(leafContent);
+    }
 
-        Span<byte> padded = stackalloc byte[LeafSize];
-        leafContent.CopyTo(padded);
-        // Remaining bytes are already zero from stackalloc.
-        return SHA256.HashData(padded);
+    /// <summary>What a leaf beyond the end of a file was until 4.2.27: the hash of 16 KiB of zeros. For checking torrents made then.</summary>
+    internal static readonly byte[] EmptyLeafBefore4228 = SHA256.HashData(new byte[LeafSize]);
+
+    /// <summary><see cref="PadHashAtLevel"/> as it was until 4.2.27. For torrents made then.</summary>
+    internal static byte[] PadHashBefore4228(int level)
+    {
+        var pad = EmptyLeafBefore4228;
+        for (int i = 0; i < level; i++) pad = SHA256.HashData([.. pad, .. pad]);
+        return pad;
+    }
+
+    /// <summary>The last leaf of a file as it was hashed until 4.2.27: filled up with zeros. For checking torrents made then.</summary>
+    internal static byte[] HashLeafBefore4228(ReadOnlySpan<byte> leafContent)
+    {
+        Span<byte> filled = stackalloc byte[LeafSize]; // zeros
+        leafContent.CopyTo(filled);
+        return SHA256.HashData(filled);
     }
 
     /// <summary>
@@ -82,7 +98,11 @@ public static class MerkleHasher
     /// <param name="level">The Merkle-tree level at which these hashes live. Level 0 means
     /// the inputs are leaf hashes (SHA-256 of 16 KiB blocks). A higher level is appropriate
     /// when the inputs are already piece-layer roots (level = log2(piece_size / leaf_size)).</param>
-    public static byte[] ComputeRoot(IReadOnlyList<byte[]> hashes, int level)
+    public static byte[] ComputeRoot(IReadOnlyList<byte[]> hashes, int level) => ComputeRoot(hashes, PadHashAtLevel(level));
+
+    /// <param name="hashes">See <see cref="ComputeRoot(IReadOnlyList{byte[]}, int)"/>.</param>
+    /// <param name="padHash">What stands for the hashes that are missing up to the next power of two.</param>
+    private static byte[] ComputeRoot(IReadOnlyList<byte[]> hashes, byte[] padHash)
     {
         if (hashes == null) throw new ArgumentNullException(nameof(hashes));
         if (hashes.Count == 0) throw new ArgumentException("At least one hash is required.", nameof(hashes));
@@ -100,11 +120,9 @@ public static class MerkleHasher
         for (int i = 0; i < hashes.Count; i++) current[i] = hashes[i];
         if (hashes.Count < n)
         {
-            var padHash = PadHashAtLevel(level);
             for (int i = hashes.Count; i < n; i++) current[i] = padHash;
         }
 
-        int currentLevel = level;
         while (current.Length > 1)
         {
             int half = current.Length / 2;
@@ -117,7 +135,6 @@ public static class MerkleHasher
                 next[i] = SHA256.HashData(pair);
             }
             current = next;
-            currentLevel++;
         }
 
         return current[0];
@@ -125,21 +142,24 @@ public static class MerkleHasher
 
     /// <summary>
     /// Computes ONE piece's Merkle root from its already-computed level-0 LEAF hashes, matching
-    /// <see cref="ComputePieceLayer"/>'s per-piece logic exactly (line-for-line: pad empty trailing
-    /// leaf slots with the level-0 zero-pad hash, then <see cref="ComputeRoot"/> at level 0; a
+    /// <see cref="ComputePieceLayer"/>'s per-piece logic exactly (line-for-line: fill the empty trailing
+    /// leaf slots with <see cref="PadHashAtLevel"/>(0), then <see cref="ComputeRoot"/> at level 0; a
     /// single-leaf piece returns the leaf hash directly).
     /// <para>
     /// This is the .NET half of the ZERO-COPY browser download: the 16 KiB leaves are hashed in JS
-    /// (SubtleCrypto over the fetched <c>Uint8Array</c>, the final partial leaf zero-padded to 16 KiB
-    /// before hashing) so the piece bytes never enter the .NET heap — only the small 32-byte leaf
+    /// (SubtleCrypto over views of the fetched <c>Uint8Array</c>) so the piece bytes never enter the .NET heap — only the small 32-byte leaf
     /// hashes cross the boundary to build the tree here. Verified byte-identical to
     /// <c>ComputePieceLayer(piece)[0]</c> by the MerkleLeafHashSplit guard test.
     /// </para>
     /// </summary>
     /// <param name="actualLeafHashes">Leaf hashes for the leaves holding actual content (count may be
     /// less than <paramref name="leavesPerPiece"/> for the file's final piece).</param>
-    /// <param name="leavesPerPiece"><c>pieceSize / 16 KiB</c> — a power of two ≥ 1.</param>
+    /// <param name="leavesPerPiece"><c>pieceSize / 16 KiB</c> — a power of two ≥ 1. For a file that fits in one piece: the leaves it has,
+    /// rounded up to a power of two, because its root is the piece's hash.</param>
     public static byte[] ComputePieceRootFromLeafHashes(IReadOnlyList<byte[]> actualLeafHashes, int leavesPerPiece)
+        => ComputePieceRootFromLeafHashes(actualLeafHashes, leavesPerPiece, PadHashAtLevel(0));
+
+    internal static byte[] ComputePieceRootFromLeafHashes(IReadOnlyList<byte[]> actualLeafHashes, int leavesPerPiece, byte[] emptyLeaf)
     {
         if (actualLeafHashes == null || actualLeafHashes.Count == 0)
             throw new ArgumentException("At least one leaf hash is required.", nameof(actualLeafHashes));
@@ -156,8 +176,7 @@ public static class MerkleHasher
         for (int li = 0; li < actualLeaves; li++) pieceLeafHashes[li] = actualLeafHashes[li];
         if (actualLeaves < leavesPerPiece)
         {
-            var zeroLeaf = PadHashAtLevel(0);
-            for (int li = actualLeaves; li < leavesPerPiece; li++) pieceLeafHashes[li] = zeroLeaf;
+            for (int li = actualLeaves; li < leavesPerPiece; li++) pieceLeafHashes[li] = emptyLeaf;
         }
         return leavesPerPiece == 1 ? pieceLeafHashes[0] : ComputeRoot(pieceLeafHashes, level: 0);
     }
@@ -166,8 +185,7 @@ public static class MerkleHasher
     /// Computes the per-piece Merkle-root hashes (the "piece layer") for a file of the given
     /// content and piece size. Each piece contains exactly <c>pieceSize / 16 KiB</c> leaves;
     /// the final piece may cover less than <paramref name="pieceSize"/> bytes of actual file
-    /// content (the last leaf is zero-padded to 16 KiB, and any remaining leaf slots in the
-    /// final piece are filled with the level-0 zero-pad hash before the piece root is computed).
+    /// content (the leaf slots it leaves empty are filled with <see cref="PadHashAtLevel"/>(0) before the piece root is computed).
     /// </summary>
     /// <param name="fileContent">The raw file bytes.</param>
     /// <param name="pieceSize">Piece size in bytes. Must be a power-of-two multiple of
@@ -200,7 +218,6 @@ public static class MerkleHasher
                 int leafLen = Math.Min(LeafSize, pieceLen - leafOffset);
                 pieceLeafHashes[li] = HashLeaf(fileContent.Slice((int)pieceOffset + leafOffset, leafLen));
             }
-            // Pad any empty leaf slots within this piece with level-0 zero-pad hash.
             if (actualLeaves < leavesPerPiece)
             {
                 var zeroLeaf = PadHashAtLevel(0);
@@ -226,9 +243,7 @@ public static class MerkleHasher
 
         if (fileContent.Length == 0)
         {
-            // By convention v2 represents an empty file as the leaf-level zero-pad hash.
-            // (BEP 52 doesn't include zero-length files in the file tree, but defining a
-            // sensible root here makes the helper total.)
+            // An empty file has no root in BEP 52. Defining one here makes the helper total.
             return (byte[])PadHashAtLevel(0).Clone();
         }
 
@@ -264,6 +279,27 @@ public static class MerkleHasher
     /// of leaf hashes + the per-piece root list), suitable for multi-GiB files.
     /// </summary>
     public static IncrementalMerkleHasher CreateIncremental(int pieceSize) => new IncrementalMerkleHasher(pieceSize);
+
+    /// <summary>
+    /// Whether these are the piece hashes of the file with this root. The hashes are not covered by the info hash, so whoever hands out a
+    /// .torrent can change them: the root, which is covered, is what makes them trustworthy.
+    /// </summary>
+    /// <param name="layer">The file's piece hashes, concatenated.</param>
+    /// <param name="fileRoot">The file's root.</param>
+    /// <param name="fileLength">The file's length.</param>
+    /// <param name="pieceSize">The torrent's piece length.</param>
+    internal static bool IsPieceLayerOf(byte[] layer, byte[] fileRoot, long fileLength, int pieceSize)
+    {
+        ValidatePieceSize(pieceSize);
+        long count = (fileLength + pieceSize - 1L) / pieceSize;
+        if (count < 1 || layer.Length != count * HashSize) return false;
+        var hashes = new byte[count][];
+        for (int i = 0; i < hashes.Length; i++) hashes[i] = layer.AsSpan(i * HashSize, HashSize).ToArray();
+        int level = Log2(pieceSize / LeafSize);
+        if (ComputeRoot(hashes, PadHashAtLevel(level)).AsSpan().SequenceEqual(fileRoot)) return true;
+        // a torrent made here before 4.2.28
+        return ComputeRoot(hashes, PadHashBefore4228(level)).AsSpan().SequenceEqual(fileRoot);
+    }
 
     private static void ValidatePieceSize(int pieceSize)
     {

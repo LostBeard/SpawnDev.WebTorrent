@@ -9,7 +9,7 @@ namespace SpawnDev.WebTorrent;
 ///
 /// Symmetric counterpart to <see cref="MerkleProofVerifier"/>: where the verifier takes
 /// <c>(pieces_root, index, baseLayerHashes, proofHashes)</c> and re-climbs to the root,
-/// the builder takes <c>(fullLayerHashes, baseLayerLevel, index, length, proofLayers)</c>
+/// the builder takes <c>(fullLayerHashes, baseLayerLevel, index, length, proofHashes)</c>
 /// and emits exactly the <c>baseLayerHashes</c> + <c>proofHashes</c> pair that the
 /// verifier would accept. The algorithm is the exact inverse:
 ///
@@ -20,7 +20,7 @@ namespace SpawnDev.WebTorrent;
 ///   3. Iteratively halve the padded layer upward (pure pair hashing), tracking the
 ///      position of the request block. At each level, once we've crossed the internal-
 ///      reduction boundary, emit the sibling at <c>groupIndex ^ 1</c> as a proof hash.
-///   4. After <paramref name="proofLayers"/> external climbs we must have reached the root.
+///   4. Climb on to the root, which must be the expected one, also when fewer proof hashes were asked for.
 ///
 /// The returned base+proof arrays are ready to drop into a
 /// <see cref="Bep52WireMessages.Hashes"/> message by concatenating
@@ -45,10 +45,10 @@ public static class MerkleProofBuilder
     /// the leaf level; piece-layer level is <c>log2(pieceSize / leafSize)</c>.</param>
     /// <param name="index">Tree-layer index where the requested range begins. Must be a
     /// multiple of <paramref name="length"/>.</param>
-    /// <param name="length">Number of base-layer hashes requested. Must be >= 2, a power
-    /// of two, and <c>index + length &lt;= paddedLayerSize</c>.</param>
-    /// <param name="proofLayers">Number of proof hashes the caller expects. Must equal
-    /// <c>log2(paddedLayerSize) - log2(length)</c>.</param>
+    /// <param name="length">Number of base-layer hashes requested. Must be a power
+    /// of two (the standard says at least two; libtorrent asks for one when a single piece is left over), and <c>index + length &lt;= paddedLayerSize</c>.</param>
+    /// <param name="proofHashes">Number of proof hashes to return (<see cref="Bep52WireMessages.ProofHashCount"/>), at most
+    /// <c>log2(paddedLayerSize) - log2(length)</c>, which is what leads to the root. A peer that knows a part of the tree asks for fewer.</param>
     /// <param name="expectedRoot">Expected file root. Self-check that our reconstructed
     /// climb produces this value before returning anything; guards against stale/wrong
     /// input data.</param>
@@ -60,28 +60,41 @@ public static class MerkleProofBuilder
         int baseLayerLevel,
         ulong index,
         int length,
-        int proofLayers,
+        int proofHashes,
+        byte[] expectedRoot)
+    {
+        if (baseLayerLevel < 0) return null;
+        return Build(fullLayerHashes, MerkleHasher.PadHashAtLevel(baseLayerLevel), index, length, proofHashes, expectedRoot)
+            // A torrent made here before 4.2.28. Whoever asks only follows the hashes to the root, whatever stands beyond the end of the file.
+            ?? Build(fullLayerHashes, MerkleHasher.PadHashBefore4228(baseLayerLevel), index, length, proofHashes, expectedRoot);
+    }
+
+    private static (byte[][] baseLayer, byte[][] proof)? Build(
+        IReadOnlyList<byte[]> fullLayerHashes,
+        byte[] padHash,
+        ulong index,
+        int length,
+        int proofHashes,
         byte[] expectedRoot)
     {
         if (fullLayerHashes == null || fullLayerHashes.Count == 0) return null;
         if (expectedRoot == null || expectedRoot.Length != MerkleHasher.HashSize) return null;
-        if (length < 2 || (length & (length - 1)) != 0) return null;
-        if (proofLayers < 0) return null;
-        if (baseLayerLevel < 0) return null;
+        if (length < 1 || (length & (length - 1)) != 0) return null;
+        if (proofHashes < 0) return null;
         if (index % (ulong)length != 0) return null;
 
-        // Pad layer to next power of two with the level's canonical pad hash.
+        // Pad layer to next power of two with the level's pad hash.
         int paddedCount = 1;
         while (paddedCount < fullLayerHashes.Count) paddedCount <<= 1;
         if (paddedCount < length) return null;
         if (index + (ulong)length > (ulong)paddedCount) return null;
 
-        // proofLayers must exactly land us at the root.
+        // There is nothing above the root.
         int treeDepth = IntLog2(paddedCount);
         int internalClimbs = IntLog2(length);
-        if (treeDepth - internalClimbs != proofLayers) return null;
+        int climbs = treeDepth - internalClimbs;
+        if (proofHashes > climbs) return null;
 
-        var padHash = MerkleHasher.PadHashAtLevel(baseLayerLevel);
         var layer = new byte[paddedCount][];
         for (int i = 0; i < fullLayerHashes.Count; i++)
         {
@@ -99,27 +112,24 @@ public static class MerkleProofBuilder
         // sibling at each level is already part of the base-layer payload).
         var currentLayer = layer;
         long currentGroupIndex = (long)index;
-        int currentLevel = baseLayerLevel;
 
         for (int c = 0; c < internalClimbs; c++)
         {
-            currentLayer = ReduceLayer(currentLayer, currentLevel);
+            currentLayer = ReduceLayer(currentLayer);
             currentGroupIndex /= 2;
-            currentLevel++;
         }
 
         // External climb: each level emits the sibling of our climbing node, then
         // combines and advances upward.
-        var proof = new byte[proofLayers][];
-        for (int p = 0; p < proofLayers; p++)
+        var proof = new byte[proofHashes][];
+        for (int p = 0; p < climbs; p++)
         {
             long siblingIdx = currentGroupIndex ^ 1L;
             if (siblingIdx < 0 || siblingIdx >= currentLayer.Length) return null;
-            proof[p] = currentLayer[(int)siblingIdx];
+            if (p < proofHashes) proof[p] = currentLayer[(int)siblingIdx];
 
-            currentLayer = ReduceLayer(currentLayer, currentLevel);
+            currentLayer = ReduceLayer(currentLayer);
             currentGroupIndex /= 2;
-            currentLevel++;
         }
 
         if (currentLayer.Length != 1) return null;
@@ -128,19 +138,11 @@ public static class MerkleProofBuilder
         return (baseLayer, proof);
     }
 
-    private static byte[][] ReduceLayer(byte[][] layer, int level)
+    /// <param name="layer">A power of two of hashes.</param>
+    private static byte[][] ReduceLayer(byte[][] layer)
     {
-        // If layer has odd count we implicitly pair the last element with the level pad
-        // hash. (Shouldn't happen for already-padded layers, but defensive.)
-        int n = layer.Length;
-        var next = new byte[(n + 1) / 2][];
-        var pad = MerkleHasher.PadHashAtLevel(level);
-        for (int i = 0; i < next.Length; i++)
-        {
-            byte[] left = layer[2 * i];
-            byte[] right = 2 * i + 1 < n ? layer[2 * i + 1] : pad;
-            next[i] = HashPair(left, right);
-        }
+        var next = new byte[layer.Length / 2][];
+        for (int i = 0; i < next.Length; i++) next[i] = HashPair(layer[2 * i], layer[2 * i + 1]);
         return next;
     }
 

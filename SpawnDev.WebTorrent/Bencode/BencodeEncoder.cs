@@ -9,6 +9,21 @@ namespace SpawnDev.WebTorrent.Bencode;
 /// </summary>
 public static class BencodeEncoder
 {
+    /// <summary>
+    /// Strings in the order of their UTF-8 bytes, which is how the keys of a dictionary are sorted. <see cref="StringComparer.Ordinal"/> compares
+    /// UTF-16 and puts the characters written with two of them (emoji) before U+E000 to U+FFFF (full-width forms).
+    /// </summary>
+    internal static readonly Comparer<string> ByteOrder = Comparer<string>.Create((a, b) =>
+    {
+        for (int i = 0; i < a.Length && i < b.Length; i++)
+        {
+            if (a[i] == b[i]) continue;
+            bool sa = char.IsSurrogate(a[i]), sb = char.IsSurrogate(b[i]);
+            return sa != sb ? (sa ? 1 : -1) : a[i] - b[i];
+        }
+        return a.Length - b.Length;
+    });
+
     /// <summary>Encode a string: {length}:{value}</summary>
     public static string EncodeString(string value) => $"{Encoding.UTF8.GetByteCount(value)}:{value}";
 
@@ -32,7 +47,7 @@ public static class BencodeEncoder
     public static string EncodeDictionary(IDictionary<string, string> dict)
     {
         var sb = new StringBuilder("d");
-        foreach (var (key, value) in dict.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+        foreach (var (key, value) in dict.OrderBy(kv => kv.Key, ByteOrder))
         {
             sb.Append(EncodeString(key));
             sb.Append(value);
@@ -73,7 +88,7 @@ public static class BencodeEncoder
                 break;
             case IDictionary<string, object> dict:
                 output.AddRange(Encoding.ASCII.GetBytes("d"));
-                foreach (var kv in dict.OrderBy(kv => kv.Key, StringComparer.Ordinal))
+                foreach (var kv in dict.OrderBy(kv => kv.Key, ByteOrder))
                 {
                     output.AddRange(Encoding.UTF8.GetBytes(EncodeString(kv.Key)));
                     EncodeObjectBytes(kv.Value, output);

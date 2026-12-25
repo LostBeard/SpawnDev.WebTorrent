@@ -192,8 +192,19 @@ public class WebTorrentClient : IAsyncDisposable
             UploadRateLimiter.Rate = policy.ToUploadBytesPerSec();
     }
 
-    /// <summary>Async file system for persistent storage.</summary>
-    public SpawnDev.AsyncFileSystem.IAsyncFS? AsyncFileSystem { get; set; }
+    /// <summary>
+    /// Async file system for persistent storage. Null when there is none, and also when the browser refuses the page one, as some private
+    /// windows do: torrents are then kept in memory and are gone after a reload.
+    /// </summary>
+    public SpawnDev.AsyncFileSystem.IAsyncFS? AsyncFileSystem
+    {
+        get => RefusedFileSystem == null ? _asyncFileSystem : null;
+        set => _asyncFileSystem = value;
+    }
+    private SpawnDev.AsyncFileSystem.IAsyncFS? _asyncFileSystem;
+
+    /// <summary>Why the browser gives this page no file system, or null.</summary>
+    private Exception? RefusedFileSystem => (_asyncFileSystem as SpawnDev.AsyncFileSystem.BrowserWASM.AsyncFSFileSystemDirectoryHandle)?.Refused;
 
     /// <summary>
     /// DESKTOP DISK STORAGE: a folder where each torrent keeps its pieces as files (<c>{folder}/{infoHash}/piece_N.bin</c>) instead of in memory. Without this (and without a browser
@@ -758,6 +769,9 @@ public class WebTorrentClient : IAsyncDisposable
 
         async Task RunAsync()
         {
+            if (_asyncFileSystem is SpawnDev.AsyncFileSystem.BrowserWASM.AsyncFSFileSystemDirectoryHandle fs) await fs.Ready.ConfigureAwait(false);
+            if (RefusedFileSystem is { } why)
+                Console.WriteLine($"[WebTorrentClient] the browser gives this page no file system ({why.Message}): torrents are kept in memory and are gone after a reload.");
             await RestoreFromStorageAsync().ConfigureAwait(false);
             await MigrateStorageLayoutAsync().ConfigureAwait(false);
             if (ResumeRestoredTorrents)
@@ -836,8 +850,8 @@ public class WebTorrentClient : IAsyncDisposable
                             var stateBytes = await AsyncFileSystem.ReadBytes(stateFile);
                             if (stateBytes != null)
                             {
-                                var state = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, System.Text.Json.JsonElement>>(stateBytes);
-                                if (state != null && state.TryGetValue("paused", out var pausedEl) && pausedEl.GetBoolean())
+                                using var state = System.Text.Json.JsonDocument.Parse(stateBytes);
+                                if (state.RootElement.TryGetProperty("paused", out var pausedEl) && pausedEl.GetBoolean())
                                     restoreOpts.Paused = pausedByUser = true;
                             }
                         }
@@ -960,16 +974,9 @@ public class WebTorrentClient : IAsyncDisposable
 
         var (torrentBytes, metadata) = TorrentCreator.CreateFromMultipleFiles(torrentName, files, options);
 
-        // Concatenate all file data for piece storage
-        var allData = new byte[files.Sum(f => (long)f.data.Length)];
-        long offset = 0;
-        foreach (var file in files)
-        {
-            Array.Copy(file.data, 0, allData, offset, file.data.Length);
-            offset += file.data.Length;
-        }
-
-        return await SeedFromMetadataAsync(metadata, new[] { allData }, addOpts);
+        // The creator puts the files of a v2 or hybrid torrent in the order of the file tree.
+        IEnumerable<(string path, byte[] data)> ordered = metadata.MetaVersion == 2 ? files.OrderBy(f => f.path, TorrentCreator.FileTreeOrder) : files;
+        return await SeedFromMetadataAsync(metadata, ordered.Select(f => f.data).ToArray(), addOpts);
     }
 
     /// <summary>
@@ -996,37 +1003,43 @@ public class WebTorrentClient : IAsyncDisposable
             || string.Equals(t.WireInfoHashHex, infoHash, StringComparison.OrdinalIgnoreCase));
     }
 
-    private async Task<Torrent> SeedFromMetadataAsync(TorrentMetadata metadata, byte[][] dataChunks, AddTorrentOptions addOpts)
+    /// <param name="metadata">The torrent.</param>
+    /// <param name="contents">The content of each of <see cref="TorrentMetadata.Files"/>, in that order.</param>
+    /// <param name="addOpts">Options.</param>
+    internal async Task<Torrent> SeedFromMetadataAsync(TorrentMetadata metadata, byte[][] contents, AddTorrentOptions addOpts)
     {
+        var files = metadata.Files;
+        if (contents.Length != files.Length || contents.Where((c, i) => c.Length != files[i].Length).Any())
+            throw new InvalidOperationException("the content does not have the lengths the torrent was made for");
         var torrent = new Torrent();
         // Discovery starts in RegisterSeededAsync, once every piece is stored: the first announce must say "seed".
         torrent.InitFromMetadata(metadata, this, addOpts, startDiscovery: false);
 
-        // Write all pieces to the store
-        var data = dataChunks[0]; // For single-file, this is the full data
+        int file = 0;
         for (int i = 0; i < metadata.PieceCount; i++)
         {
-            int pieceOffset = i * metadata.PieceLength;
-            int pieceLen = (i == metadata.PieceCount - 1)
-                ? (int)(metadata.TotalLength - (long)i * metadata.PieceLength)
-                : metadata.PieceLength;
+            long start = (long)i * metadata.PieceLength;
+            int length = torrent.PieceLengthAt(i);
+            ReadOnlyMemory<byte> piece = default;
+            byte[]? joined = null; // a v1 piece can cross files
+            for (int filled = 0; filled < length;)
+            {
+                while (file < files.Length && files[file].Offset + files[file].Length <= start + filled) file++;
+                if (file == files.Length) throw new InvalidOperationException($"the files end before piece {i} of {metadata.PieceCount}");
+                int from = checked((int)(start + filled - files[file].Offset));
+                int count = Math.Min(length - filled, contents[file].Length - from);
+                var part = contents[file].AsMemory(from, count);
+                if (count == length) piece = part;
+                else
+                {
+                    piece = joined ??= new byte[length];
+                    part.Span.CopyTo(joined.AsSpan(filled));
+                }
+                filled += count;
+            }
+            await torrent._store!.PutAsync(i, piece);
 
-            // 🔴 THE WRITE WAS CONDITIONAL AND THE MARK WAS NOT.
-            //
-            // `Bitfield[i] = true` sat OUTSIDE this guard, so when the supplied data was shorter than the
-            // metadata claims, the piece was never stored and was still announced as verified and Done. The
-            // torrent then advertises a piece it cannot produce, and the first read of it fails - far away,
-            // and long afterwards - with "Piece N is marked verified in the bitfield but the store cannot
-            // serve it. Store says: no file". A bitfield bit is a PROMISE that the store can serve that
-            // piece; it may only be set after the store has actually taken it.
-            if (pieceOffset + pieceLen > data.Length)
-                throw new InvalidOperationException(
-                    $"seed data is {data.Length} bytes but piece {i} needs [{pieceOffset}, {pieceOffset + pieceLen}) "
-                    + $"of {metadata.TotalLength}. Refusing to mark a piece verified that was never stored - "
-                    + "that produces a torrent which claims pieces it cannot serve.");
-
-            await torrent._store!.PutAsync(i, data.AsMemory(pieceOffset, pieceLen));
-
+            // A bitfield bit is a PROMISE that the store can serve the piece.
             // Mark piece as verified and done - only now that the store has it.
             torrent.Bitfield[i] = true;
             torrent.Pieces[i] = new Piece(0);
@@ -1038,7 +1051,7 @@ public class WebTorrentClient : IAsyncDisposable
 
     /// <summary>
     /// Create a multi-file torrent from files ON DISK and begin seeding it, streaming: the files are hashed and then stored piece by piece through one piece-sized buffer, so memory use does
-    /// not depend on the size of the content (<c>SeedAsync(name, (path, data)[])</c> needs every byte in memory, twice). With a file
+    /// not depend on the size of the content (<c>SeedAsync(name, (path, data)[])</c> needs every byte in memory). With a file
     /// system on the client (<see cref="WebTorrentClientOptions.AsyncFileSystem"/>, e.g. a native one) the pieces are stored on disk; without one they are held in memory regardless.
     /// </summary>
     /// <param name="files">In torrent order: <c>path</c> inside the torrent (forward slashes) and <c>fullPath</c> on disk.</param>

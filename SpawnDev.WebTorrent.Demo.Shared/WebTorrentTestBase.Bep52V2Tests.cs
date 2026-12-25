@@ -16,12 +16,11 @@ public abstract partial class WebTorrentTestBase
     // ── MerkleHasher primitive ──
 
     [TestMethod]
-    public async Task Bep52_MerkleHasher_PadHashZeroLevelMatchesSha256OfZeros()
+    public async Task Bep52_MerkleHasher_PadHashZeroLevelIsZeroBytes()
     {
-        var expected = SHA256.HashData(new byte[MerkleHasher.LeafSize]);
-        var actual = MerkleHasher.PadHashAtLevel(0);
-        if (!actual.AsSpan().SequenceEqual(expected))
-            throw new Exception("PadHashAtLevel(0) must equal SHA-256 of 16 KiB of zero bytes.");
+        // BEP 52: "the remaining leaf hashes beyond the end of the file ... are set to zero". Zero bytes, not the hash of a block of zeros.
+        if (!MerkleHasher.PadHashAtLevel(0).AsSpan().SequenceEqual(new byte[32]))
+            throw new Exception("PadHashAtLevel(0) must be 32 zero bytes.");
         await Task.CompletedTask;
     }
 
@@ -175,7 +174,7 @@ public abstract partial class WebTorrentTestBase
             hashList[h] = new byte[32];
             for (int i = 0; i < 32; i++) hashList[h][i] = (byte)((h + 1) * 31 + i);
         }
-        var original = new Bep52WireMessages.Hashes(root, BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 1, HashList: hashList);
+        var original = new Bep52WireMessages.Hashes(root, BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 2, HashList: hashList); // one proof layer follows from the 4 and is not sent
 
         var encoded = Bep52WireMessages.Encode(original);
         // 48 (header) + 5 * 32 (hashes) = 208
@@ -206,7 +205,7 @@ public abstract partial class WebTorrentTestBase
         int pieceLayerLevel = 2; // log2(64 KiB / 16 KiB)
 
         var built = MerkleProofBuilder.Build(
-            pieceLayer, pieceLayerLevel, index: 0, length: 4, proofLayers: 1, expectedRoot: fileRoot);
+            pieceLayer, pieceLayerLevel, index: 0, length: 4, proofHashes: 1, expectedRoot: fileRoot);
         if (built is null) throw new Exception("Builder returned null for a valid request");
         var (baseLayer, proof) = built.Value;
         if (baseLayer.Length != 4) throw new Exception($"baseLayer length: {baseLayer.Length}");
@@ -247,7 +246,7 @@ public abstract partial class WebTorrentTestBase
         int pieceLayerLevel = 2;
 
         var coord = new V2HashRequestCoordinator();
-        var req = new Bep52WireMessages.HashRequest(fileRoot, (uint)pieceLayerLevel, 0, 4, 1);
+        var req = new Bep52WireMessages.HashRequest(fileRoot, (uint)pieceLayerLevel, 0, 4, 2);
 
         var task = coord.RequestAsync(req, send: _ => Task.CompletedTask);
 
@@ -257,7 +256,7 @@ public abstract partial class WebTorrentTestBase
         Array.Copy(built.baseLayer, 0, hashList, 0, built.baseLayer.Length);
         Array.Copy(built.proof, 0, hashList, built.baseLayer.Length, built.proof.Length);
         coord.HandleHashes(new Bep52WireMessages.Hashes(
-            fileRoot, (uint)pieceLayerLevel, 0, 4, 1, hashList));
+            fileRoot, (uint)pieceLayerLevel, 0, 4, 2, hashList));
 
         var result = await task.WaitAsync(TimeSpan.FromSeconds(5));
         if (result.Length != 5) throw new Exception($"Expected 5 hashes (4 base + 1 proof), got {result.Length}");
@@ -360,7 +359,7 @@ public abstract partial class WebTorrentTestBase
 
         var root = t.FileRoots[0];
         int pieceLayerLevel = 2;
-        var req = new Bep52WireMessages.HashRequest(root, (uint)pieceLayerLevel, 0, 4, 1);
+        var req = new Bep52WireMessages.HashRequest(root, (uint)pieceLayerLevel, 0, 4, 2);
 
         var payload = t.TryBuildV2HashesPayload(req);
         if (payload is null)
@@ -404,7 +403,7 @@ public abstract partial class WebTorrentTestBase
             t.Bitfield[i] = true;
         }
 
-        var req = new Bep52WireMessages.HashRequest(t.FileRoots[0], BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 2);
+        var req = new Bep52WireMessages.HashRequest(t.FileRoots[0], BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 3);
         var payload = await t.TryBuildV2HashesPayloadAsync(req);
         if (payload is null) throw new Exception("Leaf-level seed path must serve a request when all pieces are in the store");
         var (baseLayer, proof) = payload.Value;
@@ -487,7 +486,7 @@ public abstract partial class WebTorrentTestBase
         t.SetMetadata(TorrentParser.Parse(bytes));
 
         var unknownRoot = new byte[32]; // all zeros, not the real root
-        var req = new Bep52WireMessages.HashRequest(unknownRoot, 2, 0, 4, 1);
+        var req = new Bep52WireMessages.HashRequest(unknownRoot, 2, 0, 4, 2);
 
         var payload = t.TryBuildV2HashesPayload(req);
         if (payload is not null)

@@ -52,9 +52,10 @@ public abstract partial class WebTorrentTestBase
         var hashes = new byte[][]
         {
             Bep52WireMessagesTests_MakeRoot(0x10), Bep52WireMessagesTests_MakeRoot(0x11), Bep52WireMessagesTests_MakeRoot(0x12),
-            Bep52WireMessagesTests_MakeRoot(0x20), Bep52WireMessagesTests_MakeRoot(0x21),
+            Bep52WireMessagesTests_MakeRoot(0x13),
+            Bep52WireMessagesTests_MakeRoot(0x20), // the only proof hash: of two proof layers the first follows from the four
         };
-        var original = new Bep52WireMessages.Hashes(root, BaseLayer: 0, Index: 0, Length: 3, ProofLayers: 2, HashList: hashes);
+        var original = new Bep52WireMessages.Hashes(root, BaseLayer: 0, Index: 0, Length: 4, ProofLayers: 2, HashList: hashes);
         var wire = Bep52WireMessages.Encode(original);
         if (wire.Length != Bep52WireMessages.HeaderSize + 5 * 32)
             throw new Exception($"wire.Length={wire.Length}, expected {Bep52WireMessages.HeaderSize + 5 * 32}");
@@ -78,7 +79,7 @@ public abstract partial class WebTorrentTestBase
             HashList: new[] { Bep52WireMessagesTests_MakeRoot(1), Bep52WireMessagesTests_MakeRoot(2), Bep52WireMessagesTests_MakeRoot(3) });
         try { Bep52WireMessages.Encode(msg); }
         catch (ArgumentException) { await Task.CompletedTask; return; }
-        throw new Exception("Encode must reject HashList.Count != Length + ProofLayers");
+        throw new Exception("Encode must reject a HashList that is not as long as Length and ProofLayers say");
     }
 
     [TestMethod]

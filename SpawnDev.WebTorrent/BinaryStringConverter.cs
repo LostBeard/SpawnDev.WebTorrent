@@ -22,6 +22,8 @@ public static class BinaryJsonSerializer
     /// UnsafeRelaxedJsonEscaping handles most chars, then we fix C1 control chars (0x80-0x9F)
     /// which System.Text.Json still escapes but JS JSON.stringify does not.
     /// </summary>
+    [System.Diagnostics.CodeAnalysis.RequiresUnreferencedCode("Reads the value's properties by reflection; a trimmed app may not have them.")]
+    [System.Diagnostics.CodeAnalysis.RequiresDynamicCode("Reads the value's properties by reflection.")]
     public static string Serialize(object value, JsonSerializerOptions? baseOptions = null)
     {
         var opts = baseOptions ?? _baseOpts;

@@ -26,7 +26,7 @@
 //
 // Run: dotnet run js_webtorrent_liveswarm.cs
 
-#:project D:\users\tj\Projects\SpawnDev.WebTorrent\SpawnDev.WebTorrent\SpawnDev.WebTorrent\SpawnDev.WebTorrent.csproj
+#:project ../SpawnDev.WebTorrent/SpawnDev.WebTorrent.csproj
 
 using System.Diagnostics;
 using System.Net.Sockets;

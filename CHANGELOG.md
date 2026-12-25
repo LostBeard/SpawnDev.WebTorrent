@@ -1,5 +1,11 @@
 # Changelog
 
+## Next version
+
+- `RtcPeer` with `trickle: true`: an address that arrives before the offer or answer it belongs to is kept until that is there, as simple-peer does.
+  Until now `Signal` threw in a browser and the address was lost, so two peers could stay unconnected. Trickle is off by default, and a tracker
+  never uses it; this matters if you carry the signals yourself.
+
 ## 4.2.28 - v2 and hybrid torrents that other clients accept
 
 - **v2 and hybrid torrents (BEP 52) made here had hashes that no other client computes**, except for files of exactly 16, 32, 64, 128... KiB.

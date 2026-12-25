@@ -416,6 +416,7 @@ public class RtcPeer : SimplePeer
         if (data.Type == "offer")
         {
             await _pc.SetRemoteDescription(new RTCSessionDescriptionInit { Type = "offer", Sdp = data.Sdp ?? "" });
+            await AddEarlyCandidatesAsync();
             var answer = await _pc.CreateAnswer(new RTCAnswerOptions
             {
                 WaitForIceGatheringToComplete = !Trickle,
@@ -438,17 +439,47 @@ public class RtcPeer : SimplePeer
         else if (data.Type == "answer")
         {
             await _pc.SetRemoteDescription(new RTCSessionDescriptionInit { Type = "answer", Sdp = data.Sdp ?? "" });
+            await AddEarlyCandidatesAsync();
         }
         else if (data.Type == "candidate" && data.Candidate != null)
         {
-            await _pc.AddIceCandidate(new RTCIceCandidateInit
+            // A candidate can overtake its offer or answer: each is a message of its own. A browser refuses it then, and it would be lost.
+            lock (_earlyCandidates)
             {
-                Candidate = data.Candidate.Candidate ?? "",
-                SdpMid = data.Candidate.SdpMid,
-                SdpMLineIndex = data.Candidate.SdpMLineIndex,
-            });
+                if (!_remoteDescriptionSet) { _earlyCandidates.Enqueue(data.Candidate); return; }
+            }
+            await AddCandidateAsync(data.Candidate);
         }
     }
+
+    private readonly Queue<IceCandidateData> _earlyCandidates = new();
+    private bool _remoteDescriptionSet;
+
+    private async Task AddEarlyCandidatesAsync()
+    {
+        while (true)
+        {
+            IceCandidateData? next;
+            lock (_earlyCandidates)
+            {
+                if (!_earlyCandidates.TryDequeue(out next)) { _remoteDescriptionSet = true; return; }
+            }
+            // One address the browser cannot use must not cost the offer or answer it came with: the others may connect the two.
+            try { await AddCandidateAsync(next); }
+            catch (Exception ex)
+            {
+                if (WebTorrentClient.VerboseLogging)
+                    Console.WriteLine($"[RtcPeer] early ICE candidate refused: {ex.Message} cand={next.Candidate}");
+            }
+        }
+    }
+
+    private Task AddCandidateAsync(IceCandidateData candidate) => _pc?.AddIceCandidate(new RTCIceCandidateInit
+    {
+        Candidate = candidate.Candidate ?? "",
+        SdpMid = candidate.SdpMid,
+        SdpMLineIndex = candidate.SdpMLineIndex,
+    }) ?? Task.CompletedTask; // closed meanwhile
 
     public override async Task Send(byte[] data)
     {

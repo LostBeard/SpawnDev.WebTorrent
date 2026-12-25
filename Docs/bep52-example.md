@@ -12,6 +12,10 @@ Concrete examples of creating, seeding, downloading, and interop-testing BitTorr
 | **Pure v2** | `urn:btmh:1220<64-hex-SHA256>` | `file tree` + `piece layers` + `meta version=2` | v2 only | You control both ends, want per-block integrity |
 | **Hybrid** | Both `xt=urn:btih:...&xt=urn:btmh:1220...` | Both sets in one info dict (plus pad files) | v1 AND v2 | You want everyone to be able to download |
 
+> **Which versions can load them:** v2 and hybrid torrents made by SpawnDev.WebTorrent 4.2.28 or later, or by another client, need 4.2.28 or later on the
+> loading side. Older versions check the end of a file by a rule that is not the standard's, and never finish. Torrents made by older versions load
+> in every version of this library, but other v2 clients refuse their v2 part: make those again.
+
 ## Creating each flavor
 
 Single-file torrent from in-memory bytes — same API shape, different options:

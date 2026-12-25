@@ -7,7 +7,7 @@ How SpawnDev projects deliver large model files to browsers and desktops, and ho
 | Piece | What it does |
 |---|---|
 | `https://models.spawndev.com` | Static file host (Cloudflare R2, free egress). Same layout as Hugging Face: `/<org>/<repo>/resolve/main/<file>`. Byte ranges work (206), CORS is open. |
-| `<file>.torrent` beside each file | A BEP 52 hybrid torrent (v1 SHA-1 pieces + v2 SHA-256 Merkle tree) whose web seeds are the models.spawndev.com file URL, then the `huggingface.co` resolve URL. Built when the file is mirrored. |
+| `<file>.torrent` beside each file | A BEP 52 hybrid torrent (v1 SHA-1 pieces + v2 SHA-256 Merkle tree) whose web seeds are the models.spawndev.com file URL, then the `huggingface.co` resolve URL. Not every file has one: so far only those of `Xenova/distilgpt2`. For any other file, add the file URL itself (`client.AddAsync(url)`), or make a torrent as shown below. |
 | `wss://hub.spawndev.com:44365/announce` | The WebTorrent tracker (with STUN on 3478 and tracker-issued TURN credentials), so browsers that hold a model find each other. |
 
 Before 2026-12-15 the hub also proxied Hugging Face (`/hf/`, `/magnet/`, `/torrent/`, `/ollama/`, `/src`) and generated each `.torrent`

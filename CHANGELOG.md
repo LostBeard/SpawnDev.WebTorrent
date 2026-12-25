@@ -14,6 +14,9 @@
   Torrents made from now on are right, checked against torrents made by libtorrent.
   **The same content gets another info hash than before.** Torrents made by older versions go on working between clients of this library; to
   offer them to other v2 clients, make them again.
+  **Versions before 4.2.28 cannot finish a correct v2 or hybrid torrent**, made by this version or by another client: the piece at the end of a file
+  never passes their check, and the download stands still. Before you publish torrents made with 4.2.28, update the apps that load them. v1 torrents
+  are not affected. (This paragraph was added after the release.)
 - **The piece hashes in a v2 .torrent are checked against the root of their file.** They are not covered by the info hash, so whoever hands out the
   file could change them. A v2 torrent with wrong ones is refused; a hybrid torrent is then checked by its v1 hashes.
 - **v2 and hybrid torrents of several files**: `SeedAsync` with the files in memory failed or put them in the wrong pieces, the browser's

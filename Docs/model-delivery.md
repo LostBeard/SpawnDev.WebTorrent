@@ -12,8 +12,11 @@ How SpawnDev projects deliver large model files to browsers and desktops, and ho
 
 Before 2026-12-15 the hub also proxied Hugging Face (`/hf/`, `/magnet/`, `/torrent/`, `/ollama/`, `/src`) and generated each `.torrent`
 on the first request. That proxy is retired: its old paths answer a 307 to models.spawndev.com when the file is mirrored there, and
-410 Gone otherwise (counts at `https://hub.spawndev.com:44365/deprecated-stats`). The torrents it generated and the ones built at mirror
-time are identical (same options, same info-hashes), so a model cached under the old info-hash keeps its identity.
+410 Gone otherwise (counts at `https://hub.spawndev.com:44365/deprecated-stats`).
+
+The torrents of `Xenova/distilgpt2` were made again with SpawnDev.WebTorrent 4.2.28 and replaced on 2026-12-27: the v2 half of the
+earlier ones (and of those the hub generated) was wrong. The model files are the same, the info-hashes are new, so a copy cached
+under an old info-hash is not found under the new one. Versions before 4.2.28 cannot finish the new torrents; use 4.2.28 or later.
 
 ## Download a model peer to peer
 

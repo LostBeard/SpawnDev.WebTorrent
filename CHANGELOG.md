@@ -1,10 +1,13 @@
 # Changelog
 
-## Next version
+## 4.2.29 - WebRTC connections on a busy computer
 
 - `RtcPeer` with `trickle: true`: an address that arrives before the offer or answer it belongs to is kept until that is there, as simple-peer does.
   Until now `Signal` threw in a browser and the address was lost, so two peers could stay unconnected. Trickle is off by default, and a tracker
   never uses it; this matters if you carry the signals yourself.
+- **Fix (desktop, SpawnDev.RTC 2.5.21 -> 2.5.24): a busy WebRTC connection lost packets,** and lost ones were sent again only after up to 15 seconds.
+  A peer that left also kept a thread for the life of the process.
+- SpawnDev.SpawnJS.Cryptography 2.2.1 -> 2.2.3.
 
 ## 4.2.28 - v2 and hybrid torrents that other clients accept
 

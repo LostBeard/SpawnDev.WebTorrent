@@ -17,7 +17,7 @@ or before that may be missing: add them when they turn up. Technical plans are i
 | 12-14 | Test peer to peer connections with BrowserStack: devices that are not on our network | Done: `Tools/BrowserStackWebTorrentProbe.cs`, times in the README |
 | 12-15 | The Hugging Face proxy is not used any more: change the tests to models.spawndev.com, ask Tuvok and Lore first | Done, 4.2.22 |
 | 12-15 | Delete the hub's old model caches, deprecate SpawnDev.WebTorrent.Server.HuggingFace on nuget.org | Done |
-| 12-15 | Demo with AOT, and tell TJ the measured trade-off | AOT is on since 12-15. That the numbers reached TJ is not noted anywhere |
+| 12-15 | Demo with AOT, and tell TJ the measured trade-off | Done 12-15: 64 MB at 20.8 instead of 13.0 MB/s; first load 24.3 instead of 23.7 MB, ready after 2.16 instead of 2.05 s; a deploy takes 413 instead of 85 s |
 | 12-15 | Two devices with the same trackers do not see each other | BrowserStack's "Self signed certificate support" blocks WebSockets, turn it off. The demo says "unreachable" since 4.2.23 |
 | 12-15 | The peer count climbs although only 3 peers are connected | Done, 4.2.23 and 4.2.24 |
 | 12-16 | A finished torrent contacts no tracker after a reload; a magnet link's trackers must be kept | Done, 4.2.25 |

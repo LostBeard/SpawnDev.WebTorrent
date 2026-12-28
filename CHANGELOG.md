@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.2.31 (not released)
+
+- **Security (SpawnDev.WebTorrent.ServerApp): `/stats` no longer shows the keys of the rooms** (info hashes). Whoever knows a key can join that room,
+  and the page is open to everyone. It still counts the peers of each room. hub.spawndev.com has this since 2026-12-28; if you run your own server, update it.
+
 ## 4.2.30 - WebRTC transfers that use the line
 
 - **Security (desktop, SpawnDev.RTC 2.5.24 -> 2.5.25): one malformed acknowledgement from a connected peer could stop a data channel connection for good, with one processor core at full load.** Everybody in a swarm

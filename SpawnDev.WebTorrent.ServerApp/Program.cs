@@ -230,14 +230,13 @@ if (turnEnabled)
     });
 }
 
-// /stats now reports from the generic signaling server.
+// The key of a room is what lets a peer join it, so it is never shown here: only how many peers each room has.
 app.MapGet("/stats", () => new
 {
     rooms = tracker.Rooms.Count,
     totalPeers = tracker.TotalPeers,
     roomDetails = tracker.Rooms.Select(r => new
     {
-        roomKey = r.Key,
         peers = r.Value.Peers.Count,
     }),
 });

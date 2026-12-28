@@ -53,13 +53,13 @@
 
         @if (_roomDetails.Count > 0)
         {
-            <h5 class="rooms-title">Swarms</h5>
+            <h5 class="rooms-title">Largest swarms</h5>
             <table class="rooms-table">
-                <thead><tr><th>Info hash</th><th>Peers</th></tr></thead>
+                <thead><tr><th>Swarm</th><th>Peers</th></tr></thead>
                 <tbody>
-                    @foreach (var (key, peers) in _roomDetails.Take(MaxRoomsShown))
+                    @foreach (var (peers, i) in _roomDetails.Take(MaxRoomsShown).Select((p, i) => (p, i)))
                     {
-                        <tr><td><code>@ShortKey(key)</code></td><td>@peers</td></tr>
+                        <tr><td>@(i + 1)</td><td>@peers</td></tr>
                     }
                 </tbody>
             </table>
@@ -95,7 +95,7 @@
     private int? _turnPort;
     private string? _turnAuthMode;
     private bool _trackerIssuesCredentials;
-    private List<(string key, int peers)> _roomDetails = new();
+    private List<int> _roomDetails = new(); // peers of each room; the tracker does not name them
     private DateTime? _lastUpdate;
     private Timer? _timer;
 
@@ -131,17 +131,16 @@
                 var root = stats.RootElement;
                 _rooms = root.TryGetProperty("rooms", out var r) && r.ValueKind == JsonValueKind.Number ? r.GetInt32() : 0;
                 _totalPeers = root.TryGetProperty("totalPeers", out var tp) && tp.ValueKind == JsonValueKind.Number ? tp.GetInt32() : 0;
-                var rooms = new List<(string, int)>();
+                var rooms = new List<int>();
                 if (root.TryGetProperty("roomDetails", out var rd) && rd.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var room in rd.EnumerateArray())
                     {
-                        var key = room.TryGetProperty("roomKey", out var k) ? k.GetString() ?? "" : "";
                         var peers = room.TryGetProperty("peers", out var pc) && pc.ValueKind == JsonValueKind.Number ? pc.GetInt32() : 0;
-                        rooms.Add((key, peers));
+                        rooms.Add(peers);
                     }
                 }
-                rooms.Sort((a, b) => b.Item2.CompareTo(a.Item2));
+                rooms.Sort((a, b) => b.CompareTo(a));
                 _roomDetails = rooms;
             }
             _error = null;
@@ -158,13 +157,6 @@
         }
     }
 
-    private static string ShortKey(string key)
-    {
-        // Room keys are info hashes, sometimes in the tracker's binary-string form: show readable hex, shortened.
-        if (key.Length == 40 && key.All(Uri.IsHexDigit)) return key[..12] + "...";
-        var hex = string.Concat(key.Select(c => ((int)c).ToString("x2")));
-        return hex.Length > 12 ? hex[..12] + "..." : hex;
-    }
 
     public void Dispose() => _timer?.Dispose();
 }

@@ -28,3 +28,4 @@ or before that may be missing: add them when they turn up. Technical plans are i
 | 12-25 | Update the torrents on models.spawndev.com | Done for distilgpt2 |
 | 12-28 | Torrents for the other 661 model files | **Put off by TJ:** takes long, may tie up the PC, little use now. TJ says when; do not ask |
 | 12-28 | Delete the hub's old debug log (it held room keys and addresses) | Done, also in the two backups; the setting is off |
+| 12-28 | Keep the stats of every test run, so that drift in speed shows: "that is how we know when we are making things worse or better" (passed on by Worf) | Goes on: total and counts were kept, the times of the single tests since 12-28 (`_TestStats/durations`) |

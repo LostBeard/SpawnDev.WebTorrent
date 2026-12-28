@@ -6,6 +6,7 @@ or before that may be missing: add them when they turn up. Technical plans are i
 
 | Date | Wish | State |
 |---|---|---|
+| 12-28 | **Current priority: BrainSpawn and the stack it runs on, then SpawnGen.** "UI, ML, P2P, it has to be professional and jaw droppingly powerful"; best performance, second only to quality; nothing sloppy; no Python, no native dependencies such as llama.cpp | **Open, comes first** |
 | 09-08 | WebTorrent works 100 % correctly; too much relies on it. Tests that show a consumer's fault belong here | Stays a rule |
 | 09-08 | Timeouts are not raised to let slow or wrong code pass | Stays a rule |
 | 09-09 | Data stays in JavaScript, no needless copies into .NET, also with 7 GB models | Done for downloads, reading and seeding a browser file (4.2.16); stays a rule |

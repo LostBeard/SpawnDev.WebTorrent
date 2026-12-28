@@ -140,6 +140,7 @@ namespace PlaywrightMultiTest
             // Matching is SUBSTRING (also matching ILGPU.ML), so a filter can select a whole family by
             // prefix rather than naming one method exactly.
             filter ??= Environment.GetEnvironmentVariable("PMT_FILTER");
+            _filter = string.IsNullOrEmpty(filter) ? null : filter;
             if (!string.IsNullOrEmpty(filter)) LogStatus($"Test filter active: '{filter}' (substring match; '|' separates alternatives)");
 
             // 🔴 THE DESKTOP LANE'S PER-TEST TIMEOUT MUST EXCEED THE LONGEST TEST'S OWN BUDGET, or the
@@ -365,6 +366,7 @@ namespace PlaywrightMultiTest
                             if (filter != null)
                             {
                                 if (!MatchesFilter(rowTest, filter)) continue;
+                            _filterSelected++;
                             }
 
                             testableProject.Tests.Add(rowTest);
@@ -422,6 +424,7 @@ namespace PlaywrightMultiTest
                         if (filter != null)
                         {
                             if (!MatchesFilter(rowTest, filter)) continue;
+                            _filterSelected++;
                         }
                         testableProject.Tests.Add(rowTest);
 
@@ -497,6 +500,10 @@ namespace PlaywrightMultiTest
                 $"total tests={TestableProjects.Sum(p => p.Tests.Count)}");
             var nmt = true;
         }
+        // The run's filter, or null, and how many tests it selected.
+        private string? _filter;
+        private int _filterSelected;
+
         IEnumerable<TestCaseData>? _TestCases;
         public IEnumerable<TestCaseData> TestCases => _TestCases ??= GetPlaywrightTasks();
 
@@ -515,7 +522,15 @@ namespace PlaywrightMultiTest
                     yield return testCaseData;
                 }
             }
-            var nmt = true;
+            // A filter that selects nothing must fail, not pass green: a comma between two names (it is '|' here) ran none of them.
+            if (_filter != null && _filterSelected == 0 && TestableProjects.FirstOrDefault() is { } owner)
+            {
+                var scope = new ProjectTest(owner, "Scope", "FilterSelectedNothing")
+                {
+                    TestFunc = _ => throw new Exception($"PMT_FILTER='{_filter}' selected 0 tests. It is a substring of the test's type or method name; '|' separates alternatives."),
+                };
+                yield return new TestCaseData(scope).SetName("Scope.FilterSelectedNothing").SetCategory("Scope");
+            }
         }
 
         /// <summary>

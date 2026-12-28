@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.2.30 - WebRTC transfers that use the line (unreleased)
+
+- **Fix (desktop, SpawnDev.RTC 2.5.24 -> 2.5.25): sending to WebRTC peers used only a small part of the line** when acknowledgements came close together,
+  as they do over Wi-Fi. On a simulated line of 100 Mbit/s with a round trip of 50 ms that delivers every 5 ms, 6 MB take 1.5 s instead of 69 s;
+  between two connections on one computer 26 -> 37 MB/s. In front of a full line a third of the packets were copies; now almost none.
+- **Fix (desktop): a packet lost at the start of a connection held it up for 3 seconds and more.** Now about half a second.
+
 ## 4.2.29 - WebRTC connections on a busy computer
 
 - `RtcPeer` with `trickle: true`: an address that arrives before the offer or answer it belongs to is kept until that is there, as simple-peer does.

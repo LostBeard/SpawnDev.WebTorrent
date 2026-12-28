@@ -69,14 +69,8 @@ public class RtcPeer : SimplePeer
 
     /// <summary>
     /// The underlying SpawnDev.RTC <see cref="IRTCPeerConnection"/> for this peer.
-    /// <c>null</c> until <see cref="InitAsync"/> runs. Exposed so consumers (e.g.
-    /// SpawnDev.ILGPU.P2P) can reach platform-specific knobs that aren't surfaced on the
-    /// generic IRTCPeerConnection interface — for example, on desktop cast to
-    /// <c>DesktopRTCPeerConnection</c> to reach the SIPSorcery
-    /// <c>NativeConnection.sctp.RTCSctpAssociation.MaxBurst</c> /
-    /// <c>BurstPeriodMilliseconds</c> tunables added in SpawnDev.SIPSorcery 10.0.5-rc.2.
-    /// Browser-path consumers typically don't need this accessor; browser WebRTC doesn't
-    /// expose per-connection SCTP tunables and libwebrtc's defaults are already tuned.
+    /// <c>null</c> until <see cref="InitAsync"/> runs. For what the generic interface does not offer, cast it to the
+    /// platform's own class: <c>DesktopRTCPeerConnection</c> or <c>BrowserRTCPeerConnection</c>.
     /// </summary>
     public IRTCPeerConnection? PeerConnection => _pc;
 

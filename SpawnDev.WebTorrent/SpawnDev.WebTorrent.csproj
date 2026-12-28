@@ -11,7 +11,7 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<!-- A published app keeps only what it uses of this library. Sets IsTrimmable and turns on the trim and AOT warnings. -->
 		<IsAotCompatible>true</IsAotCompatible>
-		<Version>4.2.30</Version>
+		<Version>4.2.31-local.1</Version>
 		<PackageReleaseNotes>v4.2.30: desktop: security: a malformed acknowledgement from a WebRTC peer can no longer stop a connection. WebRTC transfers use the line, many times faster over Wi-Fi, and a packet lost at the start of a connection no longer holds it up for seconds (SpawnDev.RTC 2.5.25). Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>

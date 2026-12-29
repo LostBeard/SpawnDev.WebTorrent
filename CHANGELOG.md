@@ -2,8 +2,13 @@
 
 ## 4.2.33 (not released)
 
-SpawnDev.RTC 2.5.27 -> 2.5.28.
+SpawnDev.RTC 2.5.27 -> 2.5.29, SpawnDev.RTC.Server with it.
 
+- **Fix: a torrent added while its tracker was away was never offered to anyone, not even when the tracker was back.** Trackers that were away for a minute
+  are also back in use sooner: at most 20 s between attempts for the first minutes.
+- **Fix (server): the STUN server told every client the server's address instead of its own,** so devices behind different routers could hardly connect directly and
+  their data went through the relay. If you run your own hub, update it.
+- **Fix (server): the hub stops at once,** not after 30 s, so an update takes seconds.
 - **Fix: with a TURN server that has an address which does not answer, every connection of a browser waited five seconds before it began.** Safari on an iPhone waited
   that long with our own hub. The offer now goes out as soon as it has the addresses it needs.
 

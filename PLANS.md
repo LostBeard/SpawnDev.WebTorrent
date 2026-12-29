@@ -22,11 +22,11 @@ or before that may be missing: add them when they turn up. Technical plans are i
 | 12-15 | Two devices with the same trackers do not see each other | BrowserStack's "Self signed certificate support" blocks WebSockets, turn it off. The demo says "unreachable" since 4.2.23 |
 | 12-15 | The peer count climbs although only 3 peers are connected | Done, 4.2.23 and 4.2.24 |
 | 12-16 | A finished torrent contacts no tracker after a reload; a magnet link's trackers must be kept | Done, 4.2.25 |
-| 12-16 | Two connections to each peer in the Peers tab | Part done, 4.2.26: at most two per peer, before it was one or more per tracker. Two can still be there. One would be better: **open** |
+| 12-16 | Two connections to each peer in the Peers tab | Done, 4.2.26: the tab has one row per peer ("WebRTC x2"), and a peer has at most two connections, before it was one or more per tracker. Two are kept on purpose: 9.5 to 9.7 MB/s over the internet, with one 5.1 to 5.4 (a lost packet slows only one of them) |
 | 12-24 | Deploy the hub | Done, last on 12-28 |
 | 12-24 | Every SpawnDev package on nuget.org carries the SpawnDev icon (the current one is in SpawnDev.ILGPU) | Done |
 | 12-25 | Update the torrents on models.spawndev.com | Done for distilgpt2 |
 | 12-28 | Torrents for the other 661 model files | **Put off by TJ:** takes long, may tie up the PC, little use now. TJ says when; do not ask |
 | 12-28 | Delete the hub's old debug log (it held room keys and addresses) | Done, also in the two backups; the setting is off |
 | 12-28 | Keep the stats of every test run, so that drift in speed shows: "that is how we know when we are making things worse or better" (passed on by Worf) | Goes on: total and counts were kept, the times of the single tests since 12-28 (`_TestStats/durations`) |
-| 12-29 | Fewer releases per day (Hive had four in 24 hours): fixes and features go into the library, then ONE release; what is known to belong in a version goes in before it is out, not into a next one. "Sometimes there is a good reason" | Goes on. 4.2.33 waits until these are in: offers do not wait for a TURN address that never answers (done); one connection to each peer (open) |
+| 12-29 | Fewer releases per day (Hive had four in 24 hours): fixes and features go into the library, then ONE release; what is known to belong in a version goes in before it is out, not into a next one. "Sometimes there is a good reason" | Goes on. 4.2.33 waits until these are in: offers do not wait for a TURN address that never answers (done); very rarely a pair inside one page takes offer and answer and never connects, 2 in some 3,700, only with torrents (open) |

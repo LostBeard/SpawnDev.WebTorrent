@@ -11,7 +11,7 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<!-- A published app keeps only what it uses of this library. Sets IsTrimmable and turns on the trim and AOT warnings. -->
 		<IsAotCompatible>true</IsAotCompatible>
-		<Version>4.2.32</Version>
+		<Version>4.2.33-local.1</Version>
 		<PackageReleaseNotes>v4.2.32: security (desktop): a TURN server that ends its TCP connection, or many empty UDP packets, can no longer end the process with a stack overflow (SpawnDev.RTC 2.5.27). Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>

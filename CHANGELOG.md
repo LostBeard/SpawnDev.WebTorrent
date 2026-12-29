@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.2.32 (2026-12-28)
+
+SpawnDev.RTC 2.5.26 -> 2.5.27, SpawnDev.WebTorrent.Server 4.2.7 (no code change, brings this version).
+
+- **Security (desktop): a process could end with a stack overflow while it received.** A TURN server that ended its TCP connection, for example at a restart, was
+  enough, and so were many empty UDP packets in a row at an open port. All earlier versions are affected; browsers are not.
+- **Fix (SpawnDev.WebTorrent.ServerApp): a browser's connection through the TURN server went silent after nine minutes.** If you run your own server, update it.
+
 ## 4.2.31 (2026-12-28)
 
 - **A page that was in the background, or a phone that was locked, is connected to its trackers again within seconds** (SpawnDev.RTC 2.5.25 -> 2.5.26). The line

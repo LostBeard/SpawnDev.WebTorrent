@@ -11,8 +11,8 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<!-- A published app keeps only what it uses of this library. Sets IsTrimmable and turns on the trim and AOT warnings. -->
 		<IsAotCompatible>true</IsAotCompatible>
-		<Version>4.2.32-local.1</Version>
-		<PackageReleaseNotes>v4.2.31: a page that was in the background, or a phone that was locked, is connected to its trackers again within seconds (SpawnDev.RTC 2.5.26). Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.32</Version>
+		<PackageReleaseNotes>v4.2.32: security (desktop): a TURN server that ends its TCP connection, or many empty UDP packets, can no longer end the process with a stack overflow (SpawnDev.RTC 2.5.27). Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

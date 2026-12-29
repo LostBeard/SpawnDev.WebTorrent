@@ -103,4 +103,44 @@ public abstract partial class WebTorrentTestBase
             foreach (var t in trackers) await t.DisposeAsync();
         }
     }
+
+    /// <summary>
+    /// One of two TURN addresses never answers, so the browser does not say that it has all its addresses. The offer and the answer must not wait for
+    /// that: on an iPhone each took the full 5 s (2026-12-29). The addresses of the offer are left out for the answering side: on one machine the two
+    /// connect within milliseconds, and the browser stops looking for more then.
+    /// </summary>
+    [TestMethod(Timeout = 60000)]
+    public async Task HubTurn_SilentRelay_OfferAndAnswerDoNotWait()
+    {
+        var room = System.Security.Cryptography.RandomNumberGenerator.GetBytes(20);
+        await using var tracker = WebSocketTracker.GetOrCreate(LiveHubAnnounceUrl, System.Security.Cryptography.RandomNumberGenerator.GetBytes(20),
+            _ => throw new InvalidOperationException("this test creates no tracker peers"));
+        await tracker.AnnounceAsync(room, new AnnounceOptions { Numwant = 0, Left = 0, Event = "started" });
+        TrackerTurnCredentials c;
+        try { c = await tracker.RequestTurnCredentialsAsync(); }
+        catch (TimeoutException ex) { throw new UnsupportedTestException($"hub tracker unreachable ({ex.Message}) - needs internet"); }
+        var servers = new[]
+        {
+            new RTCIceServerConfig { Urls = c.Urls.ToArray(), Username = c.Username, Credential = c.Credential },
+            // 203.0.113.0/24 is for documentation: nobody answers there.
+            new RTCIceServerConfig { Urls = new[] { "turn:203.0.113.1:3478?transport=udp" }, Username = "nobody", Credential = "nobody" },
+        };
+        await using var a = new RtcPeer(initiator: true, servers);
+        await using var b = new RtcPeer(initiator: false, servers);
+        SignalData? offer = null, answer = null;
+        a.OnSignal += d => offer ??= d;
+        b.OnSignal += d => answer ??= d;
+        await b.InitAsync();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        await a.InitAsync();
+        var offered = sw.Elapsed.TotalSeconds;
+        if (offer?.Sdp?.Contains(" typ relay") != true) throw new Exception($"the offer does not have the relay's address, after {offered:0.0} s");
+        sw.Restart();
+        await b.Signal(new SignalData { Type = "offer", Sdp = string.Join("\n", offer.Sdp.Split('\n').Where(l => !l.StartsWith("a=candidate:") && !l.StartsWith("a=end-of-cand"))) });
+        var answered = sw.Elapsed.TotalSeconds;
+        if (answer?.Sdp?.Contains(" typ relay") != true) throw new Exception($"the answer does not have the relay's address, after {answered:0.0} s");
+        Console.WriteLine($"offer {offered:0.00} s, answer {answered:0.00} s");
+        // Desktop: SIPSorcery decides in CreateOffer / CreateAnswer when it has its addresses, so the browser lane is the one that shows the fault.
+        if (offered > 3 || answered > 3) throw new Exception($"the offer took {offered:0.0} s, the answer {answered:0.0} s");
+    }
 }

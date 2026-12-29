@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.2.33 (not released)
+
+SpawnDev.RTC 2.5.27 -> 2.5.28.
+
+- **Fix: with a TURN server that has an address which does not answer, every connection of a browser waited five seconds before it began.** Safari on an iPhone waited
+  that long with our own hub. The offer now goes out as soon as it has the addresses it needs.
+
 ## 4.2.32 (2026-12-28)
 
 SpawnDev.RTC 2.5.26 -> 2.5.27, SpawnDev.WebTorrent.Server 4.2.7 (no code change, brings this version).

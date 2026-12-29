@@ -11,6 +11,7 @@ namespace SpawnDev.WebTorrent;
 public class RtcPeer : SimplePeer
 {
     private IRTCPeerConnection? _pc;
+    private RTCPeerConnectionConfig? _config;
     private IRTCDataChannel? _dc;
     private readonly RTCIceServerConfig[] _iceServers;
     private readonly Func<Task<RTCIceServerConfig[]>>? _iceServersProvider;
@@ -124,6 +125,7 @@ public class RtcPeer : SimplePeer
 
         // Disposed while the ICE servers were being fetched: nobody would close a connection made now.
         if (Destroyed) throw new OperationCanceledException("The peer was disposed.");
+        _config = config;
         _pc = RTCPeerConnectionFactory.Create(config);
         _number = Interlocked.Increment(ref _lastNumber);
         _open.TryAdd(_number, 0);
@@ -147,13 +149,13 @@ public class RtcPeer : SimplePeer
             // block internally until STUN is done, so the returned SDP has all candidates.
             // Browser (native): the flag is ignored; createOffer returns the base SDP and
             // gathering starts on SetLocalDescription. localDescription.sdp is then updated
-            // as candidates arrive, so we wait for state=complete before reading it.
+            // as candidates arrive, so we wait for them before reading it (WaitForAddressesAsync).
             var offer = await _pc.CreateOffer(new RTCOfferOptions
             {
                 WaitForIceGatheringToComplete = !Trickle,
             });
             await _pc.SetLocalDescription(offer);
-            if (!Trickle) await WaitForIceGatheringCompleteAsync();
+            if (!Trickle) await WaitForAddressesAsync();
 
             if (WebTorrentClient.VerboseLogging)
             {
@@ -416,7 +418,7 @@ public class RtcPeer : SimplePeer
                 WaitForIceGatheringToComplete = !Trickle,
             });
             await _pc.SetLocalDescription(answer);
-            if (!Trickle) await WaitForIceGatheringCompleteAsync();
+            if (!Trickle) await WaitForAddressesAsync();
 
             if (WebTorrentClient.VerboseLogging)
             {
@@ -627,37 +629,14 @@ public class RtcPeer : SimplePeer
         await _openTcs.Task;
     }
 
-    // Matches JS simple-peer IceCompleteTimeout (5000ms). On desktop, SipSorcery's
-    // createOffer already blocked for gathering so this returns immediately. On
-    // browser, we wait here for native WebRTC to finish gathering and update
-    // localDescription.sdp with host + srflx candidates.
-    private async Task WaitForIceGatheringCompleteAsync(int timeoutMs = 5000)
+    // The tracker carries one complete description, so its addresses have to be in it: at most 5 s, as simple-peer's IceCompleteTimeout. Not until the
+    // browser says that it has them all: Safari on an iPhone never does when one of two TURN addresses does not answer. The desktop waited in CreateOffer.
+    private async Task WaitForAddressesAsync()
     {
         if (_pc == null) return;
-        if (_pc.IceGatheringState == "complete") return;
-
-        var tcs = new TaskCompletionSource();
-        Action<string> handler = state =>
-        {
-            if (state == "complete") tcs.TrySetResult();
-        };
-        _pc.OnIceGatheringStateChange += handler;
-        try
-        {
-            if (_pc.IceGatheringState == "complete")
-            {
-                tcs.TrySetResult();
-            }
-            var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
-            if (completed != tcs.Task && WebTorrentClient.VerboseLogging)
-            {
-                Console.WriteLine($"[RtcPeer] ICE gathering timeout after {timeoutMs}ms, state={_pc.IceGatheringState}");
-            }
-        }
-        finally
-        {
-            _pc.OnIceGatheringStateChange -= handler;
-        }
+        await _pc.WaitForCandidatesAsync(_config);
+        if (WebTorrentClient.VerboseLogging && _pc?.IceGatheringState is string state and not "complete")
+            Console.WriteLine($"[RtcPeer] went on with the addresses there were, state={state}");
     }
 
     private static string SummarizeSdpCandidateTypes(string sdp)

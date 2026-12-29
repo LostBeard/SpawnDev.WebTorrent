@@ -49,6 +49,13 @@ Environment=DOTNET_CLI_HOME=/tmp
 # uncomment to re-enable on this or any future deployment.
 # Environment=RTC__AllowedOrigins=https://hub.spawndev.com;https://*.spawndev.com
 
+# --- BitTorrent clients (qBittorrent, Transmission, ...) ---
+# HTTP on the same /announce address, and /scrape. The proxy in front sends X-Forwarded-For, which this needs: otherwise all
+# clients would be registered with the proxy's address.
+Environment=RTC__HttpTracker__Enabled=true
+# UDP does not go through the proxy. To enable: forward UDP 6969 on the router to this machine, then uncomment.
+# Environment=RTC__UdpTracker__Port=6969
+
 # --- Embedded STUN/TURN server (RFC 5766) ---
 Environment=RTC__StunTurn__Enabled=true
 Environment=RTC__StunTurn__Port=3478
@@ -81,11 +88,6 @@ Environment=RTC__StunTurn__TrackerCredentialLifetimeSeconds=86400
 # forwarded on the router (192.168.1.113, UDP 49200:49299).
 Environment=RTC__StunTurn__RelayPortRangeStart=49200
 Environment=RTC__StunTurn__RelayPortRangeEnd=49299
-
-# --- Tracker diagnostic log (temporary, for hub-vs-local divergence root-cause) ---
-# Writes one line per WS lifecycle event + frame parse + dispatch + send to a
-# rolling text file. Remove this Environment line once the divergence is solved.
-Environment=RTC_TRACKER_DEBUG_LOG=/srv/spawndev_hub/tracker-debug.log
 
 [Install]
 WantedBy=multi-user.target

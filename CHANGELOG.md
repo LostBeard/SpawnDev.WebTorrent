@@ -1,7 +1,14 @@
 # Changelog
 
-## 4.2.31 (not released)
+## 4.2.31 (2026-12-28)
 
+- **A page that was in the background, or a phone that was locked, is connected to its trackers again within seconds** (SpawnDev.RTC 2.5.25 -> 2.5.26). The line
+  could be dead without a sign, and a page that the system had frozen did not notice that it goes on.
+- **SpawnDev.WebTorrent.Server 4.2.6: no code change.** 4.2.5 asked for SpawnDev.WebTorrent 4.2.15 or later, so whoever installed only the server package got that one, without
+  the security fixes since then.
+
+- **New (SpawnDev.WebTorrent.ServerApp): the tracker also answers BitTorrent clients such as qBittorrent**, over HTTP (`RTC__HttpTracker__Enabled=true`) and UDP
+  (`RTC__UdpTracker__Port=6969`). Both are off by default.
 - **Security (SpawnDev.WebTorrent.ServerApp): `/stats` no longer shows the keys of the rooms** (info hashes). Whoever knows a key can join that room,
   and the page is open to everyone. It still counts the peers of each room. hub.spawndev.com has this since 2026-12-28; if you run your own server, update it.
 

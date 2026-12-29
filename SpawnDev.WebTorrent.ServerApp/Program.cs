@@ -8,6 +8,10 @@ using System.Net;
 
 // Optional STUN/TURN + abuse-protection features (all disabled by default):
 //   RTC__AllowedOrigins                         Semicolon-separated Origin allowlist on /announce
+//   RTC__HttpTracker__Enabled                   Also answer BitTorrent clients over HTTP (GET /announce, /scrape).
+//                                               Behind a proxy it must send X-Forwarded-For
+//   RTC__HttpTracker__AnnounceIntervalSeconds   How often HTTP and UDP clients come back (default 600)
+//   RTC__UdpTracker__Port                       Also answer BitTorrent clients over UDP on this port (6969 is usual; 0 = off)
 //   RTC__StunTurn__Enabled                      Run an embedded STUN/TURN server
 //   RTC__StunTurn__Port                         UDP port (default 3478)
 //   RTC__StunTurn__ListenAddress                IP to bind (default 0.0.0.0)
@@ -58,6 +62,8 @@ var trackerOptions = new TrackerServerOptions
     // this hub cut off every peer that was between two announces whenever anyone else announced (found 2026-12-15).
     PeerTimeoutSeconds = Math.Max(config.GetValue("Tracker:PeerTimeout", 2 * announceInterval), announceInterval + 30),
     MaxPeersPerAnnounce = config.GetValue("Tracker:MaxPeersPerAnnounce", 50),
+    HttpTracker = config.GetValue("RTC:HttpTracker:Enabled", false),
+    BitTorrentAnnounceIntervalSeconds = config.GetValue("RTC:HttpTracker:AnnounceIntervalSeconds", 600),
 };
 
 // Optional Origin allowlist for the /announce WebSocket endpoint. When unset,
@@ -147,6 +153,8 @@ var stunTurnEnabledView = config.GetValue("RTC:StunTurn:Enabled", false);
 var ephemeralCredsSet = !string.IsNullOrEmpty(config.GetValue<string?>("RTC:StunTurn:EphemeralCredentialSharedSecret"));
 var trackerGatedView = config.GetValue("RTC:StunTurn:TrackerGated", false);
 
+var udpTrackerPort = config.GetValue("RTC:UdpTracker:Port", 0);
+
 app.MapGet("/", () => new
 {
     name = "SpawnDev.WebTorrent.Server",
@@ -164,7 +172,8 @@ app.MapGet("/", () => new
     originAllowlistEnabled = trackerOptions.AllowedOrigins is { Count: > 0 },
     endpoints = new
     {
-        tracker = "/announce (WebSocket)",
+        tracker = trackerOptions.HttpTracker ? "/announce (WebSocket and HTTP), /scrape" : "/announce (WebSocket)",
+        udpTrackerPort = udpTrackerPort > 0 ? (int?)udpTrackerPort : null,
         webSeed = "/seed/{infoHash}/{filePath}",
         models = "https://models.spawndev.com/{org}/{repo}/resolve/main/{file} (+ .torrent); old /hf, /ollama, /src paths redirect there or answer 410",
         deprecatedStats = "/deprecated-stats",
@@ -177,6 +186,7 @@ app.MapGet("/", () => new
 
 // Register endpoints
 var tracker = app.UseRtcSignaling("/announce", trackerOptions);
+if (udpTrackerPort > 0) app.UseRtcUdpTracker(tracker, udpTrackerPort);
 var webSeed = app.Services.GetRequiredService<WebSeedServer>();
 app.MapWebSeedServer(webSeed);
 
@@ -237,7 +247,7 @@ app.MapGet("/stats", () => new
     totalPeers = tracker.TotalPeers,
     roomDetails = tracker.Rooms.Select(r => new
     {
-        peers = r.Value.Peers.Count,
+        peers = r.Value.Peers.Count + r.Value.BitTorrentPeers.Count,
     }),
 });
 
@@ -271,6 +281,8 @@ app.MapDelete("/compute/request/{id}", (string id, string? fingerprint) =>
 
 Console.WriteLine("SpawnDev.WebTorrent.Server starting...");
 Console.WriteLine("  Tracker:      wss://localhost:5560/announce");
+if (trackerOptions.HttpTracker) Console.WriteLine("                https://localhost:5560/announce");
+if (udpTrackerPort > 0) Console.WriteLine($"                udp port {udpTrackerPort}");
 Console.WriteLine("  Web Seed:     https://localhost:5560/seed/{infoHash}/{filePath}");
 Console.WriteLine("  Stats:        https://localhost:5560/stats");
 Console.WriteLine("  Deprecated:   https://localhost:5560/deprecated-stats (old /hf, /ollama, /src: 307 to models.spawndev.com or 410)");

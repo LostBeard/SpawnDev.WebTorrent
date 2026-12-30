@@ -22,9 +22,8 @@ public abstract partial class WebTorrentTestBase
     };
 
     /// <summary>
-    /// A real WebRTC pair inside this page: host candidates only, signalled directly. Returns how to say how far the two have got: twice in
-    /// some 3,700 pairs (12-25, Chrome; cause not found) both took offer and answer and never connected. An app gets over that, since the torrent drops such a peer after 25 s
-    /// and takes another; a test has only this one.
+    /// A real WebRTC pair inside this page: host candidates only, signalled directly. Returns how to say how far the two have got. A pair
+    /// that starts 120 s after the page's address got its name takes about 3.5 s: Chrome has forgotten the name then and fails to look it up, and RTC asks again (2.5.29; before that it never connected).
     /// </summary>
     private static async Task<Func<string>> ConnectInPage(Torrent leech, Torrent seed)
     {

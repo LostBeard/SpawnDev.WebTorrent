@@ -8,6 +8,8 @@ SpawnDev.RTC 2.5.27 -> 2.5.29, SpawnDev.RTC.Server with it.
   are also back in use sooner: at most 20 s between attempts for the first minutes.
 - **Fix (server): the STUN server told every client the server's address instead of its own,** so devices behind different routers could hardly connect directly and
   their data went through the relay. If you run your own hub, update it.
+- **Fix (browser): two pages in one network now and then did not connect,** and the torrent dropped the peer after 25 s. Chrome looks up a page's hidden address only once, and that can fail.
+  It is looked up again now, so such a pair takes about 3.5 s.
 - **Fix (server): the hub stops at once,** not after 30 s, so an update takes seconds.
 - **Fix: with a TURN server that has an address which does not answer, every connection of a browser waited five seconds before it began.** Safari on an iPhone waited
   that long with our own hub. The offer now goes out as soon as it has the addresses it needs.

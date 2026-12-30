@@ -166,7 +166,7 @@ public abstract partial class WebTorrentTestBase
     {
         var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
         // The hub and the ServerApp PlaywrightMultiTest runs.
-        var trackers = new[] { "wss://hub.spawndev.com:44365/announce", "ws://localhost:5561/announce" };
+        var trackers = new[] { "wss://hub.spawndev.com:44365/announce", TestTracker };
         var results = new List<string>();
         bool over = false;
         // Round 0: a newcomer joins a seeder (all offers go one way). Then both join at the same moment (offers cross).
@@ -220,7 +220,7 @@ public abstract partial class WebTorrentTestBase
     [TestMethod(Timeout = 60000)]
     public async Task Client_DisposedWhileMakingOffers_ClosesThem()
     {
-        var options = new TorrentCreatorOptions { Trackers = new[] { "ws://localhost:5561/announce" } };
+        var options = new TorrentCreatorOptions { Trackers = new[] { TestTracker } };
         long before = RtcPeer.LastNumber;
         await using (var client = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() }))
         {
@@ -242,7 +242,7 @@ public abstract partial class WebTorrentTestBase
         foreach (var (asked, swarm, connections, expected) in new[] { (5, 0, 0, 5), (5, 1, 0, 1), (5, 2, 0, 2), (5, 2, 1, 1), (5, 2, 2, 1), (5, 4, 0, 5), (5, 4, 3, 3), (5, 4, 9, 1), (0, 4, 0, 0) })
             if (WebSocketTracker.OffersNeeded(asked, swarm, connections) is var n && n != expected) throw new Exception($"{asked} asked, {swarm} in the swarm, {connections} connections: {n} offers, expected {expected}");
 
-        var options = new TorrentCreatorOptions { Trackers = new[] { "ws://localhost:5561/announce" } };
+        var options = new TorrentCreatorOptions { Trackers = new[] { TestTracker } };
         await using var client = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
         var alone = await client.SeedAsync("alone.bin", RandomNumberGenerator.GetBytes(20_000), options);
         for (int i = 0; i < 200 && alone.TrackerStats.Count == 0; i++) await Task.Delay(50);
@@ -277,7 +277,7 @@ public abstract partial class WebTorrentTestBase
     public async Task Tracker_OffersRefused_AnnouncesAgainSoon()
     {
         await using var client = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
-        var tracker = WebSocketTracker.Acquire("ws://localhost:5561/announce", client.PeerIdBuffer, client.CreatePeer);
+        var tracker = WebSocketTracker.Acquire(TestTracker, client.PeerIdBuffer, client.CreatePeer);
         var room = RandomNumberGenerator.GetBytes(20);
         try
         {
@@ -306,7 +306,7 @@ public abstract partial class WebTorrentTestBase
     [TestMethod(Timeout = 60000)]
     public async Task Tracker_ClosesWithTheLastTorrentOfTheClient()
     {
-        const string url = "ws://localhost:5561/announce";
+        var url = TestTracker;
         var options = new TorrentCreatorOptions { Trackers = new[] { url } };
         await using var client = new WebTorrentClient(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
         var id = client.PeerIdBuffer;

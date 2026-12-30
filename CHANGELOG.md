@@ -13,6 +13,11 @@ SpawnDev.RTC 2.5.27 -> 2.5.29, SpawnDev.RTC.Server with it.
 - **Fix (server): the hub stops at once,** not after 30 s, so an update takes seconds.
 - **Fix: with a TURN server that has an address which does not answer, every connection of a browser waited five seconds before it began.** Safari on an iPhone waited
   that long with our own hub. The offer now goes out as soon as it has the addresses it needs.
+- **Fix (Safari, also on iPhones): a web seed whose URL redirects gave wrong pieces, and the whole file for each of them.** Safari forgets which part it was asked for
+  when a server redirects it, as Hugging Face does. The part is now asked for again where the redirect leads. Every browser goes there directly after the first request.
+- **Fix: a web seed on a server that cannot send a part of a file** gave wrong pieces, except the first. Small files (up to 16 MB) work now, for bigger ones there is a clear error
+  instead of a download of the whole file for every piece.
+- **Fix (browser): a web seed that stopped answering held up its pieces for good.** There is a time limit now, as on the desktop.
 
 ## 4.2.32 (2026-12-28)
 

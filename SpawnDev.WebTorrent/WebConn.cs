@@ -117,7 +117,7 @@ public class WebConn : IAsyncDisposable
                     long start = Math.Max(rangeStart - fileStart, 0);
                     long end = Math.Min(fileEnd - fileStart, rangeEnd - fileStart);
 
-                    var chunk = await FetchRangeAsync(fileUrl, start, end);
+                    var chunk = await FetchRangeAsync(fileUrl, start, end, file.Length);
                     System.Array.Copy(chunk, 0, data, pos, chunk.Length);
                     pos += chunk.Length;
                 }
@@ -173,7 +173,7 @@ public class WebConn : IAsyncDisposable
             // below the request, never run past EOF.
             long total = _torrent.Length;
             int spanLen = (int)Math.Min(Math.Max((long)ReadAheadSpan, length), total - start);
-            var span = await FetchRangeAsync(fileUrl, start, start + spanLen - 1);
+            var span = await FetchRangeAsync(fileUrl, start, start + spanLen - 1, total);
             _buf = span;
             _bufStart = start;
             int avail = Math.Min(length, span.Length);
@@ -186,24 +186,114 @@ public class WebConn : IAsyncDisposable
     /// coalescing collapses the per-piece request storm. Not thread-isolated; reset + read in a scoped test.</summary>
     internal static int FetchRangeCount;
 
-    private async Task<byte[]> FetchRangeAsync(string url, long start, long end)
+    /// <summary>A server without ranges sends the whole file for each one. Up to this size the part is taken out of it; a bigger file is refused.</summary>
+    internal const long MaxWholeFile = 16 * 1024 * 1024;
+
+    /// <summary>
+    /// Where the browser landed when a URL redirected it. WORKAROUND: Safari (17 to 27, also on iPhones) drops the Range header at every redirect,
+    /// also to the same host, so the server sends the whole file. The range is asked for again where the redirect led, and later ones go there
+    /// directly. Other browsers save the redirect of each request, which Hugging Face counts against its limit.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _landed = new();
+
+    /// <summary>How long a range may take: the usual limit, and time for its bytes at 16 KB/s.</summary>
+    private static TimeSpan TimeFor(long length) => TimeSpan.FromMilliseconds(SocketTimeout + length / 16);
+
+    private static HttpRequestException NoRanges(string url, long fileLength) =>
+        new($"{url} sends the whole file of {fileLength} bytes when it is asked for a part of it, so it cannot be a web seed");
+
+    internal async Task<byte[]> FetchRangeAsync(string url, long start, long end, long fileLength)
     {
+        if (OperatingSystem.IsBrowser() && _landed.ContainsKey(url)) return await InBrowserAsync();
         System.Threading.Interlocked.Increment(ref FetchRangeCount);
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(start, end);
         request.Headers.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoStore = true };
 
-        using var cts = new CancellationTokenSource(SocketTimeout);
+        long length = end - start + 1;
+        using var cts = new CancellationTokenSource(TimeFor(length));
         if (WebTorrentClient.VerboseLogging)
             Console.WriteLine($"[WebConn] GET {url} Range=bytes {start}-{end}");
-        using var response = await _http.SendAsync(request, cts.Token);
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token);
         if (WebTorrentClient.VerboseLogging)
             Console.WriteLine($"[WebConn] {url} -> {(int)response.StatusCode} {response.StatusCode}");
         response.EnsureSuccessStatusCode();
+        bool whole = response.StatusCode != System.Net.HttpStatusCode.PartialContent && length < fileLength;
+        if (whole && OperatingSystem.IsBrowser())
+        {
+            response.Dispose();     // or the browser goes on loading the whole file
+            return await InBrowserAsync();
+        }
+        if (whole && fileLength > MaxWholeFile) throw NoRanges(url, fileLength);
         var bytes = await response.Content.ReadAsByteArrayAsync(cts.Token);
         if (WebTorrentClient.VerboseLogging)
             Console.WriteLine($"[WebConn] {url} read {bytes.Length} bytes");
+        if (whole && bytes.Length == fileLength) bytes = bytes.AsSpan((int)start, (int)length).ToArray();
+        if (bytes.Length != length) throw new HttpRequestException($"{url} sent {bytes.Length} bytes for {start}-{end}");
         return bytes;
+
+        async Task<byte[]> InBrowserAsync()
+        {
+            using var part = await FetchInBrowserAsync(url, start, end, fileLength);
+            return part.ReadBytes();
+        }
+    }
+
+    /// <summary>The bytes of a range as a <see cref="Uint8Array"/>, which the caller disposes. Browser only.</summary>
+    private async Task<Uint8Array> FetchInBrowserAsync(string url, long start, long end, long fileLength)
+    {
+        long length = end - start + 1;
+        for (int attempt = 0; ; attempt++)
+        {
+            bool again = attempt < 3;       // the web seed, where it redirects to, and once more each when that address is no longer good
+            System.Threading.Interlocked.Increment(ref FetchRangeCount);
+            var from = _landed.GetValueOrDefault(url, url);
+            using var abort = new AbortController();
+            using var signal = abort.Signal;
+            using var limit = new CancellationTokenSource(TimeFor(length));
+            using var stop = limit.Token.Register(() => abort.Abort());
+            if (WebTorrentClient.VerboseLogging)
+                Console.WriteLine($"[WebConn] FETCH {from} Range=bytes {start}-{end}");
+            Response response;
+            try
+            {
+                response = await SpawnJSRuntime.Instance.Fetch(from, new FetchOptions
+                {
+                    Headers = new Dictionary<string, string> { ["Range"] = $"bytes={start}-{end}" }, Cache = "no-store", Signal = signal,
+                });
+            }
+            catch when (from != url && again) { _landed.TryRemove(url, out _); continue; }
+            using (response)
+            {
+                int status = response.Status;
+                if (status != 200 && status != 206)
+                {
+                    // The address behind a redirect may be good for a while only: ask the web seed itself again.
+                    if (from != url && again) { _landed.TryRemove(url, out _); continue; }
+                    throw new HttpRequestException($"[WebConn] {from} -> HTTP {status}");
+                }
+                bool redirected = from == url && response.Redirected && !string.IsNullOrEmpty(response.Url);
+                if (redirected) _landed[url] = response.Url;
+                bool whole = status == 200 && length < fileLength;
+                if (whole && (redirected || fileLength > MaxWholeFile))
+                {
+                    abort.Abort();      // or the browser goes on loading the whole file
+                    if (redirected && again) continue;
+                    throw NoRanges(from, fileLength);
+                }
+                using var content = await response.ArrayBuffer();
+                var bytes = new Uint8Array(content);
+                if (whole && bytes.Length == fileLength)
+                {
+                    using var all = bytes;
+                    bytes = all.Slice(start, end + 1);
+                }
+                if (bytes.Length == length) return bytes;
+                var got = bytes.Length;
+                bytes.Dispose();
+                throw new HttpRequestException($"[WebConn] {from} sent {got} bytes for {start}-{end}");
+            }
+        }
     }
 
     /// <summary>
@@ -217,9 +307,8 @@ public class WebConn : IAsyncDisposable
     /// </summary>
     internal async Task<Uint8Array> FetchPieceUint8ArrayAsync(long start, long end)
     {
-        System.Threading.Interlocked.Increment(ref FetchRangeCount); // count zero-copy GETs too (total web-seed HTTP GETs)
         string fileUrl;
-        long fetchStart = start, fetchEnd = end;
+        long fetchStart = start, fetchEnd = end, fileLength = _torrent.Length;
         var files = _torrent.Files;
         if (files != null && files.Length > 1)
         {
@@ -233,6 +322,7 @@ public class WebConn : IAsyncDisposable
             fileUrl = BuildFileUrl(file);
             fetchStart = start - file.Offset;
             fetchEnd = end - file.Offset;
+            fileLength = file.Length;
         }
         else
         {
@@ -243,17 +333,7 @@ public class WebConn : IAsyncDisposable
                 fileUrl = fileUrl + Uri.EscapeDataString(name);
             }
         }
-        var opts = new FetchOptions { Headers = new Dictionary<string, string> { ["Range"] = $"bytes={fetchStart}-{fetchEnd}" }, Cache = "no-store" };
-        if (WebTorrentClient.VerboseLogging)
-            Console.WriteLine($"[WebConn zero-copy] FETCH {fileUrl} Range=bytes {fetchStart}-{fetchEnd}");
-        using var response = await SpawnJSRuntime.Instance.Fetch(fileUrl, opts);
-        int status = response.Status;
-        if (status != 200 && status != 206)
-            throw new HttpRequestException($"[WebConn zero-copy] {fileUrl} -> HTTP {status}");
-        var ab = await response.ArrayBuffer();
-        var ua = new Uint8Array(ab);
-        ab.Dispose();
-        return ua; // caller owns + disposes
+        return await FetchInBrowserAsync(fileUrl, fetchStart, fetchEnd, fileLength);
     }
 
     /// <summary>Build the BEP 19 web-seed URL (baseUrl/torrentName/filePath) for one file of a multi-file

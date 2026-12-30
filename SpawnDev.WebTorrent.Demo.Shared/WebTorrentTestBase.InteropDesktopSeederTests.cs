@@ -19,6 +19,7 @@ public abstract partial class WebTorrentTestBase
     {
         if (!OperatingSystem.IsBrowser())
             throw new UnsupportedTestException("Browser↔desktop-seeder P2P download is browser-only (reads the served wwwroot config + needs a browser RTCPeerConnection)");
+        if (!AtHome) throw new UnsupportedTestException("the desktop seeder runs beside PlaywrightMultiTest only");
 
         // The GlobalSetup desktop seeder writes its magnet here. Deterministic 32 KiB payload.
         var origin = SpawnJSRuntime.Instance.Get<string>("location.origin")

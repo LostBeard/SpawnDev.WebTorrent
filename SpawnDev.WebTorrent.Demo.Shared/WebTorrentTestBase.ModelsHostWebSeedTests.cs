@@ -157,6 +157,7 @@ public abstract partial class WebTorrentTestBase
     {
         if (!OperatingSystem.IsBrowser())
             throw new UnsupportedTestException("Zero-copy web-seed download is browser/OPFS-only");
+        if (Client.AsyncFileSystem == null) throw new UnsupportedTestException("no AsyncFileSystem on the shared client");
 
         var torrentBytes = await GetModelsTestTorrentAsync();
 
@@ -195,6 +196,92 @@ public abstract partial class WebTorrentTestBase
     }
 
     /// <summary>
+    /// A web seed whose URL redirects gives a torrent its pieces, and never the whole file for a piece. Safari drops the Range header at a
+    /// redirect, so until 4.2.33 every request got the whole file there, and only the pieces at its beginning were right.
+    /// </summary>
+    [TestMethod(Timeout = 240000, RetryCount = 1)]
+    public async Task WebSeed_UrlThatRedirects_GivesRangesInEveryBrowser()
+    {
+        using (await RequireModelsRedirectAsync()) { }
+        var url = $"{RedirectHubBase()}/hf/{ModelsTestRepo}/{ModelsTestPath}";
+        var (bytes, _) = await TorrentCreator.CreateFromUrlAsync(ModelsTestUrl, new TorrentCreatorOptions { MetaVersion = 2, PieceLength = 1 << 20, WebSeeds = new[] { url } });
+        var client = new WebTorrentClient(new WebTorrentClientOptions { DefaultTrackers = Array.Empty<string>(), EnableDht = false });
+        using var http = new HttpClient();
+        try
+        {
+            var torrent = client.Add(bytes);
+            for (int i = 0; i < 1200 && !torrent.Done; i++) await Task.Delay(100);
+            if (!torrent.Done) throw new Exception($"not complete after two minutes: progress={torrent.Progress:F3}, paused={torrent.Paused}");
+
+            await using var seed = new WebConn(url, torrent, http);
+            long length = torrent.Length, start = length - 5000;
+            var want = await torrent.Files![0].ReadAsync(start, 3000);
+            for (int i = 0; i < 2; i++)       // the first request meets the redirect, the second knows where it leads
+            {
+                var got = await seed.FetchRangeAsync(url, start, start + 2999, length);
+                if (!got.AsSpan().SequenceEqual(want)) throw new Exception($"request {i}: {got.Length} bytes, expected 3000, or other content");
+                if (!OperatingSystem.IsBrowser()) continue;
+                using var inJavaScript = await seed.FetchPieceUint8ArrayAsync(start, start + 2999);
+                if (!inJavaScript.ReadBytes().AsSpan().SequenceEqual(want)) throw new Exception($"request {i} in JavaScript: {inJavaScript.Length} bytes, expected 3000, or other content");
+            }
+        }
+        finally { await client.DisposeAsync(); }
+    }
+
+    /// <summary>
+    /// A server that cannot send a part of a file answers with all of it. The part is taken out of a small file. A big one is refused with a clear
+    /// error, before its content is read: it would be loaded for every piece.
+    /// </summary>
+    [TestMethod(Timeout = 60000)]
+    public async Task WebSeed_ServerWithoutRanges_SmallFileWorks_BigOneIsRefused()
+    {
+        if (OperatingSystem.IsBrowser()) throw new UnsupportedTestException("needs a server of its own; a browser cannot listen on a port");
+        var small = MakeDeterministicData(100_000, 12);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var serve = Task.Run(async () =>
+        {
+            while (true)
+            {
+                TcpClient connection;
+                try { connection = await listener.AcceptTcpClientAsync(); } catch { return; }
+                using (connection)
+                {
+                    try
+                    {
+                        var stream = connection.GetStream();
+                        var request = new byte[4096];
+                        int read = await stream.ReadAsync(request);
+                        bool big = Encoding.ASCII.GetString(request, 0, read).StartsWith("GET /big");
+                        await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Length: {(big ? WebConn.MaxWholeFile + 1 : small.Length)}\r\nConnection: close\r\n\r\n"));
+                        if (!big) await stream.WriteAsync(small);
+                        else await stream.ReadAsync(request);       // nothing of the big file is sent: whoever waits for it waits until the test ends
+                    }
+                    catch (IOException) { }                         // the client has hung up
+                }
+            }
+        });
+        var client = new WebTorrentClient(new WebTorrentClientOptions { DefaultTrackers = Array.Empty<string>(), EnableDht = false });
+        using var http = new HttpClient();
+        try
+        {
+            var url = $"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}";
+            var torrent = await client.SeedAsync("any.bin", small);
+            await using var seed = new WebConn(url, torrent, http);
+            foreach (var (start, length) in new[] { (0, 1000), (50_000, 20_000), (99_990, 10), (0, 100_000) })
+                if (await seed.FetchRangeAsync(url + "/small", start, start + length - 1, small.Length) is var got && !got.AsSpan().SequenceEqual(small.AsSpan(start, length)))
+                    throw new Exception($"{length} bytes from {start}: {got.Length} bytes, or other content");
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            string? error = null;
+            try { await seed.FetchRangeAsync(url + "/big", 5000, 5999, WebConn.MaxWholeFile + 1); }
+            catch (HttpRequestException ex) { error = ex.Message; }
+            if (error?.Contains("whole file") != true) throw new Exception($"the big file: {error ?? "no error"}");
+            if (clock.Elapsed > TimeSpan.FromSeconds(10)) throw new Exception($"the big file was refused only after {clock.Elapsed.TotalSeconds:0} s");
+        }
+        finally { listener.Stop(); await serve; await client.DisposeAsync(); }
+    }
+
+    /// <summary>
     /// Keeps the zero-copy verify profiler ALIVE and honest, and records what it measured.
     /// </summary>
     /// <remarks>
@@ -228,6 +315,7 @@ public abstract partial class WebTorrentTestBase
     {
         if (!OperatingSystem.IsBrowser())
             throw new UnsupportedTestException("Zero-copy verify is browser/OPFS-only");
+        if (Client.AsyncFileSystem == null) throw new UnsupportedTestException("no AsyncFileSystem on the shared client");
 
         var torrentBytes = await GetModelsTestTorrentAsync();
 

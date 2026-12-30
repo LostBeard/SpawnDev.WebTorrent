@@ -144,7 +144,8 @@ public abstract partial class WebTorrentTestBase
 
             if (!torrent.Done) throw new Exception("the seeded torrent is not Done");
             if (torrent.Length != size) throw new Exception($"torrent length {torrent.Length}, blob {size}");
-            if (allocated > 16L * 1024 * 1024)
+            // What the calls themselves need was 17 MB in Safari 27, where files are written through a worker. The content would be 64 MB.
+            if (allocated > 32L * 1024 * 1024)
                 throw new Exception($"seeding a 64 MB Blob allocated {allocated / (1024 * 1024)} MB in .NET: the content went through the managed heap");
 
             // Every piece is in the store, and sample ranges read back byte-exact (start, a piece seam, the tail).

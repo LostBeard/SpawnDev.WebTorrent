@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Logging;
+using SpawnDev.RTC.Server.Extensions;
 using System.Net;
 
 namespace PlaywrightMultiTest
@@ -14,8 +15,11 @@ namespace PlaywrightMultiTest
         string RequestPath;
         string Url;
         string devcertPath;
-        public StaticFileServer(string wwwroot, string url, string requestPath = "")
+        /// <summary>A WebTorrent tracker beside the page, at /announce. PlaywrightMultiTest runs ServerApp instead.</summary>
+        readonly bool Tracker;
+        public StaticFileServer(string wwwroot, string url, string requestPath = "", bool tracker = false)
         {
+            Tracker = tracker;
             if (string.IsNullOrEmpty(wwwroot))
             {
                 throw new ArgumentNullException(nameof(wwwroot));
@@ -68,6 +72,12 @@ namespace PlaywrightMultiTest
                     context.Response.Headers["Cross-Origin-Opener-Policy"] = "same-origin";
                     await next();
                 });
+
+                if (Tracker)
+                {
+                    app.UseWebSockets();
+                    app.UseRtcSignaling("/announce");
+                }
 
                 // enable 404 fallback to default root
                 app.UseStatusCodePagesWithReExecute(string.IsNullOrEmpty(RequestPath) ? "/" : RequestPath);

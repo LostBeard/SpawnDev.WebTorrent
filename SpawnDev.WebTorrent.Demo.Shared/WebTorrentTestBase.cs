@@ -19,6 +19,19 @@ public abstract partial class WebTorrentTestBase
         Client = client;
     }
 
+    /// <summary>
+    /// Whether PlaywrightMultiTest serves this page (always true on desktop), with ServerApp and the desktop seeder beside it. Tools/TestSite.cs serves the same
+    /// page for browsers that cannot be started here, such as an iPhone at BrowserStack: the computer is somebody else's then, and the tracker is that server's.
+    /// </summary>
+    protected static bool AtHome => !OperatingSystem.IsBrowser() || SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string>("location.port") == "5562";
+
+    /// <summary>The tracker of the test run, on no one else's network.</summary>
+    protected static string TestTracker => AtHome ? "ws://localhost:5561/announce" : $"wss://{SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string>("location.host")}/announce";
+
+    /// <summary>Whether the browser says it is <paramref name="name"/>, for what a browser does differently from the others. Chrome says it is Safari too.</summary>
+    protected static bool BrowserIs(string name) => OperatingSystem.IsBrowser() && SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string>("navigator.userAgent") is { } agent
+        && agent.Contains(name) && (name != "Safari" || !agent.Contains("Chrome"));
+
     /// <summary>Generate deterministic test data with a seeded Random.</summary>
     protected static byte[] MakeDeterministicData(int size, int seed = 42)
     {

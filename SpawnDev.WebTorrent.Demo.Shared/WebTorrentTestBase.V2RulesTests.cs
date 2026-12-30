@@ -488,6 +488,7 @@ public abstract partial class WebTorrentTestBase
     public async Task V2SeveralFiles_ContentFileStore_PiecesAtTheirLength()
     {
         if (!OperatingSystem.IsBrowser()) throw new UnsupportedTestException("OPFS is a browser store");
+        if (Client.AsyncFileSystem == null) throw new UnsupportedTestException("no AsyncFileSystem on the shared client");
         const int pieceLength = 32768;
         var files = V2Files();
         var (_, metadata) = TorrentCreator.CreateFromMultipleFiles("Set", files, V2Options(false, pieceLength));

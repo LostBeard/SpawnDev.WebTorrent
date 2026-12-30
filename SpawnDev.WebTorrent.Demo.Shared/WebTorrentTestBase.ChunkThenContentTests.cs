@@ -223,12 +223,28 @@ public abstract partial class WebTorrentTestBase
             if (await Client.AsyncFileSystem!.FileExists($"{pieceBase}/piece_{i}")) throw new Exception($"piece_{i} is still there after the unpack");
     }
 
+    private const string NoCreateWritable = "this browser leaves a copy of every file written with createWritable (WebKit bug 337393), so it is never used for content files";
+
+    /// <summary>Safari: there the store refuses to write content files with createWritable, see ChunkThenContent_CloseLeavesCopies_NothingIsUnpacked.</summary>
+    private async Task<bool> CreateWritableLeavesCopiesAsync()
+    {
+        var fs = Client.AsyncFileSystem as SpawnDev.AsyncFileSystem.BrowserWASM.IAsyncBrowserFileSystem ?? throw new UnsupportedTestException("no AsyncFileSystem on the shared client");
+        await fs.CreateDirectory("webtorrent-files");
+        using var dir = await fs.GetDirectoryHandle("webtorrent-files") ?? throw new Exception("the folder is not there");
+        return OPFSFileWriter.UsesWorkerFor(dir);
+    }
+
     /// <summary>Runs the test with content files written in place and, where no file worker can be started, with createWritable().</summary>
     private async Task WithCtcTwoFiles(string name, Func<Func<ChunkThenContentStore>, string, string, Task> test, bool? inPlace = null)
     {
         if (!OperatingSystem.IsBrowser()) throw new UnsupportedTestException("OPFS store (browser only)");
         foreach (var worker in new[] { true, false }.Where(w => inPlace == null || w == inPlace))
         {
+            if (!worker && await CreateWritableLeavesCopiesAsync())
+            {
+                if (inPlace == false) throw new UnsupportedTestException(NoCreateWritable);
+                continue;
+            }
             var (first, pieceBase, contentBase) = MakeChunkThenContent(name, CtcTwoFiles);
             await first.DisposeAsync();
             await DropStoreDir(pieceBase);
@@ -449,6 +465,7 @@ public abstract partial class WebTorrentTestBase
     private async Task Unpack128MB(bool inPlace)
     {
         if (!OperatingSystem.IsBrowser()) throw new UnsupportedTestException("OPFS store (browser only)");
+        if (await CreateWritableLeavesCopiesAsync() && !inPlace) throw new UnsupportedTestException(NoCreateWritable);
         const int piece = 1 << 20, count = 128;
         const long total = (long)piece * count, first = piece * 95L + 12345;
         TorrentFileInfo[] files =

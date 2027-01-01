@@ -202,23 +202,32 @@ public class WebConn : IAsyncDisposable
 
     private async Task<byte[]> FetchSingleFileCoalescedAsync(string fileUrl, long start, int length)
     {
-        if (FromSpans(start, length) is { } there) return there;
-
-        await _readAheadLock.WaitAsync();
-        try
+        while (true)
         {
-            // Re-check: a concurrent request may have just filled a covering span.
-            if (FromSpans(start, length) is { } meanwhile) return meanwhile;
+            if (FromSpans(start, length) is { } there) return there;
 
-            // Miss: fetch a fresh span of up to ~1 MiB, and the pieces in it are served from the buffer with no further GETs.
-            // It starts at the first piece of the stretch that is still open (the requests of one pass arrive here in any order),
-            // and ends before a piece that is there already or comes from another peer. Never less than the request.
-            var (from, to) = _torrent.WebSeedSpan(WireInstance, start, length, ReadAheadSpan);
-            var span = await FetchRangeAsync(fileUrl, from, to - 1, _torrent.Length);
-            _spans = [(from, span), .. _spans.Take(1)];
-            return span.AsSpan((int)(start - from), length).ToArray();
+            await _readAheadLock.WaitAsync();
+            try
+            {
+                // Re-check: a concurrent request may have just filled a covering span.
+                if (FromSpans(start, length) is { } meanwhile) return meanwhile;
+
+                // Requests arrive here in any order. One that a read waits for goes first, whoever holds the lock.
+                var urgent = _torrent.UrgentRequest(WireInstance, start, Have);
+                var (at, count) = urgent ?? (start, length);
+
+                // Miss: fetch a fresh span of up to ~1 MiB, and the pieces in it are served from the buffer with no further GETs.
+                // It starts at the first piece of the stretch that is still open, and ends before a piece that is there already
+                // or comes from another peer. Never less than the request.
+                var (from, to) = _torrent.WebSeedSpan(WireInstance, at, count, ReadAheadSpan, Have);
+                var span = await FetchRangeAsync(fileUrl, from, to - 1, _torrent.Length);
+                _spans = [(from, span), .. _spans.Take(1)];
+                if (urgent == null) return span.AsSpan((int)(start - from), length).ToArray();
+            }
+            finally { _readAheadLock.Release(); }
         }
-        finally { _readAheadLock.Release(); }
+
+        bool Have(long at, int count) => _spans.Any(s => at >= s.Start && at + count <= s.Start + s.Data.Length);
     }
 
     /// <summary>Count of actual HTTP Range GETs issued by all web seeds — used by tests to prove read-ahead

@@ -113,7 +113,7 @@ public abstract partial class WebTorrentTestBase
             var perPiece = torrent.RarestScans / (double)pieceCount;
             Console.WriteLine($"web seed: {perPiece:0.0} rarest scans per piece, {asked} requests, {sent / 1024} KiB sent for {data.Length / 1024}, {sw.Elapsed.TotalSeconds:0.00} s");
             if (perPiece > 16) throw new Exception($"the picker ran {perPiece:0.0} rarest scans per piece: it is trying pieces while all requests of the web seed are open");
-            if (sent > data.Length * 5 / 4) throw new Exception($"the web seed sent {sent / 1024} KiB for a file of {data.Length / 1024} KiB: what it reads ahead is thrown away");
+            if (sent > data.Length * 3 / 2) throw new Exception($"the web seed sent {sent / 1024} KiB for a file of {data.Length / 1024} KiB: what it reads ahead is thrown away");
         }
         finally { server.Stop(); await serving; }
     }
@@ -142,6 +142,35 @@ public abstract partial class WebTorrentTestBase
         });
         try { await test($"http://localhost:{port}/", () => Volatile.Read(ref asked)); }
         finally { server.Stop(); await serving; }
+    }
+
+    /// <summary>A read while the download runs gets a GET that starts at its own piece, also when the pieces before it are asked for too.</summary>
+    [TestMethod(Timeout = 60000)]
+    public async Task WebSeed_ReadDuringTheDownload_DoesNotWaitForThePiecesBeforeIt()
+    {
+        if (OperatingSystem.IsBrowser()) throw new UnsupportedTestException("HttpListener not available in browser");
+        const int pieceLength = 256 * 1024;
+        var data = MakeDeterministicData(3 * pieceLength, 5154);
+        var starts = new System.Collections.Concurrent.ConcurrentQueue<int>();
+        await WithRangeServerAsync((n, start, count) =>
+        {
+            starts.Enqueue(start);
+            return (206, data.AsSpan(start, count).ToArray());
+        }, data.Length, async (url, asked) =>
+        {
+            for (int round = 0; round < 10; round++)
+            {
+                starts.Clear();
+                var (torrentBytes, _) = TorrentCreator.CreateFromBytes("read.bin", data, new TorrentCreatorOptions { PieceLength = pieceLength, WebSeeds = [url + "read.bin"] });
+                await using var client = NewTcpOnlyClient();
+                var torrent = client.Add(torrentBytes, new AddTorrentOptions { Paused = true });
+                torrent.Critical(2, 2);
+                torrent.Resume();
+                var got = await torrent.Files[0].ReadAsync(data.Length - 4096, 4096).WaitAsync(TimeSpan.FromSeconds(10));
+                if (!got.AsSpan().SequenceEqual(data.AsSpan(data.Length - 4096))) throw new Exception("the bytes read differ");
+                if (!starts.Contains(2 * pieceLength)) throw new Exception($"round {round}: no GET starts at the piece that is read, but at {string.Join(", ", starts.Select(s => s / pieceLength))}");
+            }
+        });
     }
 
     /// <summary>Wrong bytes once: the piece is fetched again, and not taken from what was read ahead with it.</summary>

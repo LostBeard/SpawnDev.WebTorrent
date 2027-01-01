@@ -245,15 +245,28 @@ public partial class Torrent
         });
     }
 
-    /// <summary>What one GET of a web seed fetches for a request: the open requests right before it, and the pieces behind it that nobody else brings.</summary>
-    internal (long From, long To) WebSeedSpan(Wire wire, long start, int length, int maxSpan)
+    /// <summary>An open request of this wire whose piece a read waits for and that <paramref name="have"/> does not cover; null when there is none or the one at <paramref name="start"/> is one itself.</summary>
+    internal (long Start, int Length)? UrgentRequest(Wire wire, long start, Func<long, int, bool> have)
+    {
+        if (_critical.IsEmpty || _critical.ContainsKey((int)(start / PieceLength))) return null;
+        foreach (var r in wire.Requests.ToArray())
+            if (r != null && _critical.ContainsKey(r.Piece) && !have((long)r.Piece * PieceLength + r.Offset, r.Length))
+                return ((long)r.Piece * PieceLength + r.Offset, r.Length);
+        return null;
+    }
+
+    /// <summary>
+    /// What one GET of a web seed fetches for a request: the open requests right before it, and the pieces behind it that nobody else
+    /// brings and <paramref name="read"/> does not say are there. A piece that a read waits for starts its own GET, or the read waits for those before it too.
+    /// </summary>
+    internal (long From, long To) WebSeedSpan(Wire wire, long start, int length, int maxSpan, Func<long, int, bool> read)
     {
         var open = new Dictionary<int, int>();   // piece -> first byte asked for
         foreach (var r in wire.Requests.ToArray())
             if (r != null) open[r.Piece] = open.TryGetValue(r.Piece, out var o) ? Math.Min(o, r.Offset) : r.Offset;
         long end = start + length, from = start;
         int first = (int)(start / PieceLength), next = (int)((end - 1) / PieceLength) + 1;
-        while (first > 0 && from == (long)first * PieceLength && open.TryGetValue(first - 1, out var offset)
+        while (first > 0 && !_critical.ContainsKey(first) && from == (long)first * PieceLength && open.TryGetValue(first - 1, out var offset)
                && end - ((long)(first - 1) * PieceLength + offset) <= maxSpan)
             from = (long)--first * PieceLength + offset;
         long to = end;
@@ -262,7 +275,7 @@ public partial class Torrent
             for (; next < Pieces.Length; next++)
             {
                 var pieceEnd = Math.Min((next + 1L) * PieceLength, Length);
-                if (pieceEnd - from > maxSpan || Bitfield[next] || !(open.ContainsKey(next) || Pieces[next].HasUnreservedBlock)) break;
+                if (pieceEnd - from > maxSpan || Bitfield[next] || read(to, (int)(pieceEnd - to)) || !(open.ContainsKey(next) || Pieces[next].HasUnreservedBlock)) break;
                 to = pieceEnd;
             }
         return (from, to);

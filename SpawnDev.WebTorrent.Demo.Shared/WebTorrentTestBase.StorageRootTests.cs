@@ -1,4 +1,5 @@
 using SpawnDev.UnitTesting;
+using SpawnDev.WebTorrent.Storage;
 
 namespace SpawnDev.WebTorrent.Demo.Shared;
 
@@ -142,6 +143,98 @@ public abstract partial class WebTorrentTestBase
             await seedClient.DisposeAsync();
             await DropStoreDir(root);
             await DropStoreDir(root + "-files");
+        }
+    }
+
+    /// <summary>Holds every write until <see cref="Open"/> is set, and counts those that end after the store was closed.</summary>
+    private sealed class HeldStore(IChunkStore inner) : IChunkStore
+    {
+        public readonly TaskCompletionSource Open = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _running, _late, _closed;
+        public int Running => Volatile.Read(ref _running);
+        public int Late => Volatile.Read(ref _late);
+        public int ChunkLength => inner.ChunkLength;
+        public async Task PutAsync(int index, ReadOnlyMemory<byte> data, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _running);
+            await Open.Task;
+            if (Volatile.Read(ref _closed) != 0) Interlocked.Increment(ref _late);
+            await inner.PutAsync(index, data, ct);
+            Interlocked.Decrement(ref _running);
+        }
+        public Task<byte[]?> GetAsync(int index, CancellationToken ct = default) => inner.GetAsync(index, ct);
+        public Task<byte[]?> GetAsync(int index, int offset, int length, CancellationToken ct = default) => inner.GetAsync(index, offset, length, ct);
+        public Task RemoveAsync(int index, CancellationToken ct = default) => inner.RemoveAsync(index, ct);
+        public Task ClearAsync(CancellationToken ct = default) => inner.ClearAsync(ct);
+        public ValueTask DisposeAsync() { Volatile.Write(ref _closed, 1); return inner.DisposeAsync(); }
+    }
+
+    /// <summary>
+    /// A piece is being written at the moment its torrent is removed: the removal waits for it, so nothing is written after the files were deleted.
+    /// </summary>
+    /// <remarks>Found in Safari 27 (2027-01-01): RemoveWithData_DuringDownload_NothingComesBack failed once in about thirty runs.</remarks>
+    [TestMethod(Timeout = 60000)]
+    public async Task Remove_WhileAPieceIsWritten_WaitsForIt()
+    {
+        await using var seedClient = NewTcpOnlyClient();
+        await using var leechClient = NewTcpOnlyClient();
+        var seed = await seedClient.SeedAsync($"held-{Guid.NewGuid():N}.bin", MakeDeterministicData(1024 * 1024, 85), new TorrentCreatorOptions { PieceLength = 16384 });
+        var leech = leechClient.Add(seed.TorrentFileBytes!);
+        var store = new HeldStore(leech._store!);
+        leech._store = store;
+        try
+        {
+            await ConnectTwo(leech, seed);
+            await V2WaitFor(() => store.Running > 0, 45, () => "fixture: no piece reached the store in 45 s");
+
+            var removed = leechClient.RemoveWithDataAsync(leech);
+            var again = leechClient.RemoveAsync(leech);   // a second caller must not delete while the first still waits
+            await Task.Delay(500);
+            if (removed.IsCompleted) throw new Exception($"the torrent counts as removed while {store.Running} pieces are still written");
+            if (again.IsCompleted) throw new Exception($"the second removal did not wait: {store.Running} pieces are still written");
+
+            store.Open.TrySetResult();
+            await removed.WaitAsync(TimeSpan.FromSeconds(20));
+            await again.WaitAsync(TimeSpan.FromSeconds(20));
+            await Task.Delay(300);
+            if (store.Running != 0 || store.Late != 0) throw new Exception($"{store.Running} writes still run and {store.Late} ended after the store was closed");
+
+            var refused = false;
+            try { await leech.WriteStoreAsync(() => store.PutAsync(0, new byte[16384])); }
+            catch (OperationCanceledException) { refused = true; }
+            if (!refused) throw new Exception("a removed torrent still writes pieces");
+        }
+        finally { store.Open.TrySetResult(); }
+    }
+
+    /// <summary>An app that pauses or resumes a torrent it has just removed must not bring its saved state back.</summary>
+    [TestMethod(Timeout = 60000)]
+    public async Task Remove_ThenPause_SavesNothing()
+    {
+        if (!OperatingSystem.IsBrowser()) throw new UnsupportedTestException("the saved state is in the browser's file system");
+        var root = $"wt-root-rmp-{Guid.NewGuid():N}";
+        var client = MakeRootedClient(root);
+        try
+        {
+            var torrent = await client.SeedAsync($"rm-pause-{Guid.NewGuid():N}.bin", MakeDeterministicData(64 * 1024, 86), new TorrentCreatorOptions { PieceLength = 16384 });
+            await torrent.WhenPersistedAsync();
+            var fs = Client.AsyncFileSystem!;
+            string[] files = { $"{client.StateDir}/{torrent.PersistKey}.torrent", $"{client.StateDir}/{torrent.PersistKey}.state.json" };
+            torrent.Pause();
+            await torrent.WhenPersistedAsync();
+            foreach (var file in files) if (!await fs.FileExists(file)) throw new Exception($"fixture: {file} was not saved before the removal");
+
+            await client.RemoveWithDataAsync(torrent);
+            torrent.Resume();
+            torrent.Pause();
+            await torrent.WhenPersistedAsync();
+            await Task.Delay(300);
+            foreach (var file in files) if (await fs.FileExists(file)) throw new Exception($"{file} is back after the removal");
+        }
+        finally
+        {
+            await client.DisposeAsync();
+            await DropStoreDir(root);
         }
     }
 

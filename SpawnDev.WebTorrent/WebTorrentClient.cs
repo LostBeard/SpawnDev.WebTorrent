@@ -935,6 +935,7 @@ public class WebTorrentClient : IAsyncDisposable
                 total += await t.MigrateStorageLayoutAsync(
                     progress == null ? null : (c, n) => progress(t.Name ?? "", c, n), ct).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (t.Destroyed && !ct.IsCancellationRequested) { } // removed meanwhile: the others go on
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
             {
@@ -1037,7 +1038,7 @@ public class WebTorrentClient : IAsyncDisposable
                 }
                 filled += count;
             }
-            await torrent._store!.PutAsync(i, piece);
+            await torrent.WriteStoreAsync(() => torrent._store!.PutAsync(i, piece));
 
             // A bitfield bit is a PROMISE that the store can serve the piece.
             // Mark piece as verified and done - only now that the store has it.
@@ -1068,7 +1069,7 @@ public class WebTorrentClient : IAsyncDisposable
         for (int i = 0; i < metadata.PieceCount; i++)
         {
             if (await pieces.ReadNextAsync(ct) == 0) throw new InvalidOperationException($"the files ended before piece {i} of {metadata.PieceCount}");
-            await torrent._store!.PutAsync(i, pieces.Piece, ct);
+            await torrent.WriteStoreAsync(() => torrent._store!.PutAsync(i, pieces.Piece, ct));
             // a bitfield bit is a promise that the store can serve the piece: set only after the store has taken it
             torrent.Bitfield[i] = true;
             torrent.Pieces[i] = new Piece(0);
@@ -1134,8 +1135,7 @@ public class WebTorrentClient : IAsyncDisposable
                 if (piece.Length != expected)
                     throw new InvalidOperationException($"piece {i} read {piece.Length} bytes, expected {expected}: the Blob changed after it was hashed");
 
-                if (zeroCopy) await jsStore!.PutUint8ArrayAsync(i, piece, ct);
-                else await torrent._store!.PutAsync(i, piece.ReadBytes(), ct);
+                await torrent.WriteStoreAsync(() => zeroCopy ? jsStore!.PutUint8ArrayAsync(i, piece, ct) : torrent._store!.PutAsync(i, piece.ReadBytes(), ct));
 
                 // a bitfield bit is a promise that the store can serve the piece: set only after the store has taken it
                 torrent.Bitfield[i] = true;
@@ -1223,7 +1223,8 @@ public class WebTorrentClient : IAsyncDisposable
         // 🔴 DISPOSE FIRST, THEN DELETE. Deleting first (so a throwing dispose could not skip it) let work still
         // running on the torrent - the ContentFiles unpack - write the files straight back. Dispose stops that
         // work and closes the store; it cannot skip the delete because it is caught here.
-        try { if (!torrent.Destroyed) await torrent.DisposeAsync(); } catch { }
+        // Also when it is disposed already or just now: that may still be writing.
+        try { await torrent.DisposeAsync(); } catch { }
 
         if (AsyncFileSystem != null && !string.IsNullOrEmpty(key))
         {

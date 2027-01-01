@@ -1111,6 +1111,7 @@ public partial class Torrent : IAsyncDisposable
     /// <summary>Queue a persistence write and fold it into <see cref="WhenPersistedAsync"/>.</summary>
     private void QueuePersist(Func<Task> work)
     {
+        lock (_storeLock) if (_storeClosed) return; // a removed torrent that saves its state is back after the next start
         lock (_persistLock)
             _persistTask = _persistTask.ContinueWith(_ => work(), TaskScheduler.Default).Unwrap();
     }
@@ -2291,9 +2292,23 @@ public partial class Torrent : IAsyncDisposable
     // DESTROY
     // ========================
 
+    /// <summary>Ends the torrent. When this completes, nothing of it writes to storage any more, also for a caller that was not the first.</summary>
     public async ValueTask DisposeAsync()
     {
-        if (Destroyed) return;
+        TaskCompletionSource ended;
+        bool first;
+        lock (_storeLock)
+        {
+            first = _disposed == null;
+            ended = _disposed ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        if (!first) { await ended.Task; return; }
+        try { await DisposeOnceAsync(); }
+        finally { ended.TrySetResult(); }
+    }
+
+    private async Task DisposeOnceAsync()
+    {
         Destroyed = true;
         lock (_partialSeedLock)
         {
@@ -2350,6 +2365,12 @@ public partial class Torrent : IAsyncDisposable
         try { await UnpackTask.WaitAsync(TimeSpan.FromSeconds(30)); }
         catch (Exception ex) when (ex is not OperationCanceledException) { Console.WriteLine($"[Torrent] dispose: unpack did not stop: {ex.Message}"); }
         catch (OperationCanceledException) { }
+        try
+        {
+            await CloseStoreAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            await WhenPersistedAsync().WaitAsync(TimeSpan.FromSeconds(30)); // what was queued since the wait above
+        }
+        catch (Exception ex) { Console.WriteLine($"[Torrent] dispose: a write to storage did not end: {ex.Message}"); }
         if (_store != null)
         {
             try { await _store.DisposeAsync(); } catch { }

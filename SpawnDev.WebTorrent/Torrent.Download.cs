@@ -421,7 +421,7 @@ public partial class Torrent
                     // set when there is no store to serve it from. See the zero-copy site for the full note.
                     if (_store != null)
                     {
-                        await _store.PutAsync(index, buf);
+                        await WriteStoreAsync(() => _store.PutAsync(index, buf));
                     }
                     else
                     {
@@ -453,6 +453,7 @@ public partial class Torrent
                     OnWarning?.Invoke($"Piece {index} failed verification");
                 }
             }
+            catch (Exception) when (Destroyed) { } // removed: nothing to ask for again, nothing to report
             catch (Exception cex)
             {
                 // NEVER strand the piece on a completion error — reset it so the picker re-requests it.
@@ -577,6 +578,7 @@ public partial class Torrent
             _zcSpanStrikes.TryRemove(first, out _);   // span succeeded — clear its failure streak
             CheckDone();
         }
+        catch (Exception) when (Destroyed) { } // removed: nothing to retry, nothing to report
         catch (Exception ex)
         {
             if (WebTorrentClient.VerboseLogging)
@@ -656,14 +658,14 @@ public partial class Torrent
             // cannot take them keeps the bit clear so the piece is re-fetched instead of trusted.
             if (_store is Storage.IJSChunkStore { SupportsUint8Array: true } afs)
             {
-                await afs.PutUint8ArrayAsync(p, pieceUa);                          // JS Uint8Array -> OPFS, no .NET copy
+                await WriteStoreAsync(() => afs.PutUint8ArrayAsync(p, pieceUa));                    // JS Uint8Array -> OPFS, no .NET copy
             }
             else if (_store != null)
             {
                 // Not an OPFS store (memory / native). It still has to hold the piece before we claim it.
                 // This costs a JS->.NET read, which is why the OPFS path above avoids it - but a store that
                 // never sees the bytes cannot serve them later.
-                await _store.PutAsync(p, pieceUa.ReadBytes());
+                await WriteStoreAsync(() => _store.PutAsync(p, pieceUa.ReadBytes()));
             }
             else
             {

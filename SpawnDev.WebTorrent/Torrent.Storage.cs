@@ -38,6 +38,46 @@ public partial class Torrent
     /// <summary>Cancelled by <see cref="DisposeAsync"/>: stops work that writes to this torrent's storage.</summary>
     private readonly CancellationTokenSource _lifetimeCts = new();
 
+    private readonly object _storeLock = new();
+    private int _storeWrites;
+    private bool _storeClosed;
+    private TaskCompletionSource? _storeIdle;
+    private TaskCompletionSource? _disposed;
+
+    /// <summary>Runs <paramref name="write"/>, which puts something into this torrent's storage. Every write goes through here.</summary>
+    /// <remarks>
+    /// The file stores create the torrent's folder when they write. A piece whose write began, or only reached the store, after the torrent was
+    /// removed therefore brought the deleted folder back. <see cref="DisposeAsync"/> refuses new writes and waits for those that run.
+    /// </remarks>
+    /// <exception cref="OperationCanceledException">The torrent is disposed.</exception>
+    internal async Task<T> WriteStoreAsync<T>(Func<Task<T>> write)
+    {
+        lock (_storeLock)
+        {
+            if (_storeClosed) throw new OperationCanceledException("The torrent was removed.");
+            _storeWrites++;
+        }
+        try { return await write().ConfigureAwait(false); }
+        finally
+        {
+            lock (_storeLock) if (--_storeWrites == 0) _storeIdle?.TrySetResult();
+        }
+    }
+
+    /// <inheritdoc cref="WriteStoreAsync{T}"/>
+    internal Task WriteStoreAsync(Func<Task> write) => WriteStoreAsync(async () => { await write().ConfigureAwait(false); return true; });
+
+    /// <summary>No write begins from now on. Completes when those that run have ended.</summary>
+    private Task CloseStoreAsync()
+    {
+        lock (_storeLock)
+        {
+            _storeClosed = true;
+            if (_storeWrites == 0) return Task.CompletedTask;
+            return (_storeIdle ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
+
     /// <summary>
     /// Starts the unpack into content files, if this torrent uses the two-phase store and still needs one.
     /// </summary>
@@ -85,7 +125,10 @@ public partial class Torrent
         // The two-phase store owns both roots, so "migration" is just its unpack - and running it at
         // startup is what resumes an unpack that was interrupted by a closed tab.
         if (_store is Storage.ChunkThenContentStore ctc)
-            return await ctc.UnpackAsync(progress, ct).ConfigureAwait(false);
+        {
+            using var either = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetimeCts.Token);
+            return await WriteStoreAsync(() => ctc.UnpackAsync(progress, either.Token)).ConfigureAwait(false);
+        }
 
         // Nothing else to migrate. A ContentFiles torrent is ALWAYS on ChunkThenContentStore (since 5875487), whose
         // piece root is the PieceFiles layout's root, so a cache from the piece layout is picked up and unpacked

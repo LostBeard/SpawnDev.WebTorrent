@@ -15,6 +15,8 @@ namespace PlaywrightMultiTest
         string RequestPath;
         string Url;
         string devcertPath;
+        /// <summary>Base64 SHA-256 of the test certificate's public key, for Chrome's --ignore-certificate-errors-spki-list.</summary>
+        public string CertSpkiSha256Base64 { get; }
         /// <summary>A WebTorrent tracker beside the page, at /announce. PlaywrightMultiTest runs ServerApp instead.</summary>
         readonly bool Tracker;
         public StaticFileServer(string wwwroot, string url, string requestPath = "", bool tracker = false)
@@ -34,6 +36,8 @@ namespace PlaywrightMultiTest
             devcertPath = Path.GetFullPath("assets/testcert.pfx");
             if (!File.Exists(devcertPath))
                 throw new Exception("testcert.pfx not found. Cannot create static server");
+            using var cert = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12FromFile(devcertPath, "unittests");
+            CertSpkiSha256Base64 = Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(cert.PublicKey.ExportSubjectPublicKeyInfo()));
         }
         public bool Running => runningTask?.IsCompleted == false;
         public void Start()

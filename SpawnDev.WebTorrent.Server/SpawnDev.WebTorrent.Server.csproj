@@ -5,8 +5,8 @@
 		<LangVersion>latest</LangVersion>
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
-		<Version>4.2.7</Version>
-		<PackageReleaseNotes>v4.2.7: brings SpawnDev.WebTorrent 4.2.32 with its security fix. No code change in this package. Full history: CHANGELOG.md.</PackageReleaseNotes>
+		<Version>4.2.8</Version>
+		<PackageReleaseNotes>v4.2.8: brings SpawnDev.WebTorrent 4.2.33. No code change in this package. Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>
 		<EmbedAllSources>true</EmbedAllSources>

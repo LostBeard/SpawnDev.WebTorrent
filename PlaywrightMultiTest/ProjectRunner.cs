@@ -279,7 +279,10 @@ namespace PlaywrightMultiTest
                                     "--no-sandbox",
                                     // Auto-grant file system write permission (no prompt)
                                     "--disable-features=FileSystemAccessPermissionPrompt",
-                                    "--allow-file-access-from-files"
+                                    "--allow-file-access-from-files",
+                                    // Accept exactly the test server's certificate, by its public key: not every PC trusts it (NV1080, 12-31:
+                                    // ERR_CERT_AUTHORITY_INVALID, no browser test ran). Chrome honours this only with a user data dir, as here.
+                                    $"--ignore-certificate-errors-spki-list={testableProject.Server.CertSpkiSha256Base64}"
                                 }
                             }).ConfigureAwait(false);
                         testableProject.Browser = testableProject.BrowserContext.Browser;

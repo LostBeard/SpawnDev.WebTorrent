@@ -1,8 +1,8 @@
 # Changelog
 
-## 4.2.33 (not released)
+## 4.2.33 (2026-12-31)
 
-SpawnDev.RTC 2.5.27 -> 2.5.30, SpawnDev.RTC.Server with it.
+SpawnDev.RTC 2.5.27 -> 2.5.30, SpawnDev.RTC.Server with it. SpawnDev.WebTorrent.Server 4.2.8 (no code change, brings this version).
 
 - **Fix (desktop): a peer could stay connected without ever giving or getting data,** when one of the two PCs was very busy while they connected.
 - **Fix: a torrent added while its tracker was away was never offered to anyone, not even when the tracker was back.** Trackers that were away for a minute

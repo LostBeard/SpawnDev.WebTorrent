@@ -35,7 +35,8 @@ or before that may be missing: add them when they turn up. Technical plans are i
 
 ## Open, found by us
 
-- In Safari 18 and 27 at BrowserStack, three clients in one page sometimes do not connect through the hub within 45 s; the second try takes 4 s. Seen on 12-31 with 4.2.32 as well as 4.2.33 (test `Torrent_PeerThatLeaves_DisappearsFromTheOtherSide`, which now says what each side had).
+- In Safari, three clients in one page sometimes do not connect through the hub within 45 s (`Torrent_PeerThatLeaves_DisappearsFromTheOtherSide`), with 4.2.32 as well. Cause found on 12-31: Safari loses connections that are made at the same moment as many others. Fixed in SpawnDev.RTC 2.5.31-local.1 (two at a time), proven there in eight real browsers; WebTorrent has to be tested on it.
+- When a connection to a peer fails for good, nothing asks the tracker for another try before its next regular announce.
 - On an iPhone, a peer that left is sometimes still on the other side's list after 10 s (the same test). 12-31, iOS 26: 4.2.32 failed on 2 of 4 iPhones, 4.2.33 in both full runs.
 - In Safari 27, announcing again makes new connections to a peer that is connected already (`Torrent_RepeatedAnnounces_DoNotPileUpConnectionsToTheSamePeer`). 4.2.33 failed in both full runs; 4.2.32 passed at the second try.
 - Safari 17: videos played through the service worker do not start (`Stream_*`, 4 tests), with 4.2.32 as well.

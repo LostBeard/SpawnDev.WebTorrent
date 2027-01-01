@@ -2,8 +2,9 @@
 
 ## 4.2.33 (not released)
 
-SpawnDev.RTC 2.5.27 -> 2.5.29, SpawnDev.RTC.Server with it.
+SpawnDev.RTC 2.5.27 -> 2.5.30, SpawnDev.RTC.Server with it.
 
+- **Fix (desktop): a peer could stay connected without ever giving or getting data,** when one of the two PCs was very busy while they connected.
 - **Fix: a torrent added while its tracker was away was never offered to anyone, not even when the tracker was back.** Trackers that were away for a minute
   are also back in use sooner: at most 20 s between attempts for the first minutes.
 - **Fix (server): the STUN server told every client the server's address instead of its own,** so devices behind different routers could hardly connect directly and

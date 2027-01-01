@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.2.34 (2026-12-31)
+
+SpawnDev.RTC 2.5.30 -> 2.5.31. SpawnDev.WebTorrent.Server stays at 4.2.8.
+
+- **Fix (Safari, every browser on an iPhone): peers now and then did not connect for up to a minute or more.** Safari loses connections that are made at the same moment, as the offers to a tracker are.
+- **Fix (Safari up to 18, iPhone): a peer that left could stay on the other side's list for a while.**
+
 ## 4.2.33 (2026-12-31)
 
 SpawnDev.RTC 2.5.27 -> 2.5.30, SpawnDev.RTC.Server with it. SpawnDev.WebTorrent.Server 4.2.8 (no code change, brings this version).

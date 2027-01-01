@@ -85,9 +85,9 @@ Environment=RTC__StunTurn__TrackerCredentialUrls=turn:hub.spawndev.com:3478?tran
 Environment=RTC__StunTurn__TrackerCredentialLifetimeSeconds=86400
 
 # Per-allocation relay socket port range. Must match the UDP range
-# forwarded on the router (192.168.1.113, UDP 49200:49299).
+# forwarded on the router (192.168.1.113, UDP 49200:50199).
 Environment=RTC__StunTurn__RelayPortRangeStart=49200
-Environment=RTC__StunTurn__RelayPortRangeEnd=49299
+Environment=RTC__StunTurn__RelayPortRangeEnd=50199
 
 [Install]
 WantedBy=multi-user.target

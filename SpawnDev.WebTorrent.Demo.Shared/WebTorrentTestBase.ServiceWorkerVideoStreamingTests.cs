@@ -33,6 +33,30 @@ public abstract partial class WebTorrentTestBase
     // reliably starts un-downloaded (see the purge in the test for why).
     private const string SintelInfoHash = "08ada5a7a6183aae1e09d831df6748d566095a10";
 
+    /// <summary>
+    /// The connection breaks while the page loads its files, as on a phone that changes its network: 79 files of Blazor failed at the same moment (Galaxy S25, 2027-01-01), the worker
+    /// answered each with a 502, and the page never started. Blazor asks only once, so the worker asks again.
+    /// </summary>
+    [TestMethod(Timeout = 30000)]
+    public async Task ServiceWorker_ConnectionBreaks_AsksAgain()
+    {
+        if (!OperatingSystem.IsBrowser()) throw new UnsupportedTestException("no service worker on desktop");
+        var js = SpawnJSRuntime.Instance;
+        using (var probe = await js.Fetch("webtorrent-sw-check", new FetchOptions { Cache = "no-store" }))
+            if (probe.Status != 200) throw new Exception($"the service worker does not control the page (HTTP {probe.Status})");
+        using (var can = await js.Fetch($"test-outage/{Guid.NewGuid():N}/0", new FetchOptions { Cache = "no-store" }))
+            if (can.Status == 404 || await can.Text() != "connected again") throw new UnsupportedTestException("this server cannot break a connection");
+
+        var id = Guid.NewGuid().ToString("N");
+        var answers = await Task.WhenAll(Enumerable.Range(0, 20).Select(async _ =>
+        {
+            using var r = await js.Fetch($"test-outage/{id}/600", new FetchOptions { Cache = "no-store" });
+            return $"{r.Status} {await r.Text()}";
+        }));
+        var wrong = answers.Where(a => a != "200 connected again").ToList();
+        if (wrong.Count > 0) throw new Exception($"{wrong.Count} of {answers.Length} requests were lost with the connection: {wrong[0]}");
+    }
+
     // Live REMOTE swarm. The reference (SpawnDev.SpawnJS.WebTorrents) starts downloading this same magnet in
     // <10s, so this MUST be fast too — no inflated timeouts to paper over a slow start.
     [TestMethod(Timeout = 170000, RetryCount = 0)]

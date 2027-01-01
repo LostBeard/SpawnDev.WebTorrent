@@ -175,9 +175,25 @@ if (typeof window !== 'undefined') {
         event.respondWith(addCoiHeaders(event.request));
     });
 
+    function pause(ms) { return new Promise(function (done) { setTimeout(done, ms); }); }
+
+    // A connection that breaks (a phone that changes its network) ends every request that was open on it, and Blazor asks for each of its files only once:
+    // the page would not start. So what only reads is asked for again, for about two seconds.
+    async function fetchAgainIfBroken(request) {
+        var pauses = [250, 500, 1000];
+        for (var i = 0; ; i++) {
+            try {
+                return await fetch(request);
+            } catch (e) {
+                if (i === pauses.length || request.method !== 'GET' || request.signal.aborted || request.cache === 'only-if-cached') throw e;
+            }
+            await pause(pauses[i]);
+        }
+    }
+
     async function addCoiHeaders(request) {
         try {
-            const response = await fetch(request);
+            const response = await fetchAgainIfBroken(request);
             const headers = new Headers(response.headers);
             headers.set('Cross-Origin-Embedder-Policy', 'credentialless');
             headers.set('Cross-Origin-Opener-Policy', 'same-origin');

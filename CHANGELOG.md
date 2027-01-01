@@ -17,6 +17,8 @@ SpawnDev.RTC 2.5.31 -> 2.5.32.
   thousands of times although the web seed had all its requests open.
 - **Fix: a torrent removed during its download could leave data behind.** A piece that was being written at that moment created the deleted folder again. Removing waits for it now, and a
   removed torrent writes nothing any more, its saved state included: after `Pause()` on a removed torrent it was back after the next start.
+- **Fix: a page did not start when the connection broke for a moment while it loaded,** as on a phone that changes its network. The service worker answered every open request with a 502, and
+  Blazor asks only once. It asks again now, for about two seconds.
 - **Fix: lines on the console that nobody asked for** (`[RtcPeer]`, `[Discovery]`). They come with `VerboseLogging` only.
 - **Fix: when the first connection to a peer failed, nothing tried again before the tracker's next regular announce,** up to two minutes later with our hub. Now the client asks the tracker again
   after about 8, 16 and 30 s, as long as a peer was tried and not reached, or the tracker counts others and none was heard of.

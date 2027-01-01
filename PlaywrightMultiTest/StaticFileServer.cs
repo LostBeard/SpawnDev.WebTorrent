@@ -77,6 +77,16 @@ namespace PlaywrightMultiTest
                     await next();
                 });
 
+                // /test-outage/<any id>/<ms>: a connection that breaks. From the first request of an id on, every one is cut off for that time; then there is an answer.
+                var outages = new System.Collections.Concurrent.ConcurrentDictionary<string, long>();
+                app.Use(async (context, next) =>
+                {
+                    var parts = context.Request.Path.Value!.Split('/');
+                    if (parts.Length != 4 || parts[1] != "test-outage") { await next(); return; }
+                    if (Environment.TickCount64 - outages.GetOrAdd(parts[2], _ => Environment.TickCount64) < int.Parse(parts[3])) context.Abort();
+                    else await context.Response.WriteAsync("connected again");
+                });
+
                 if (Tracker)
                 {
                     app.UseWebSockets();

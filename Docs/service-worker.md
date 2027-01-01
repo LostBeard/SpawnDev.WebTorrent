@@ -92,6 +92,8 @@ Cross-Origin-Embedder-Policy: require-corp
 Cross-Origin-Resource-Policy: same-origin
 ```
 
+When the connection breaks, a `GET` is asked for again after 250, 500 and 1000 ms, because Blazor asks for each of its files only once. After that the answer is a 502.
+
 This is what makes `SharedArrayBuffer` available to your Blazor app even on static hosts that don't set these headers themselves.
 
 ## File API integration

@@ -447,6 +447,30 @@ public abstract partial class WebTorrentTestBase
         }
     }
 
+    /// <summary>Whether the browser itself plays these bytes from a blob that none of our code made.</summary>
+    private static async Task<bool> PlaysAsBlobAsync(byte[] data, int seconds)
+    {
+        using var bytes = new Uint8Array(data);
+        using var blob = new SpawnDev.SpawnJS.JSObjects.Blob(new[] { bytes }, new BlobOptions { Type = "video/webm" });
+        var url = blob.ToObjectURL();
+        using var video = new HTMLVideoElement { Muted = true, PlaysInline = true, Preload = "auto" };
+        var ended = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Action<Event> onMeta = _ => ended.TrySetResult(true), onError = _ => ended.TrySetResult(false);
+        video.OnLoadedMetadata += onMeta; video.OnError += onError;
+        try
+        {
+            video.Src = url;
+            video.Load();
+            return await Task.WhenAny(ended.Task, Task.Delay(seconds * 1000)) == ended.Task && await ended.Task;
+        }
+        finally
+        {
+            video.OnLoadedMetadata -= onMeta; video.OnError -= onError;
+            video.Src = "";
+            try { SpawnDev.SpawnJS.JSObjects.URL.RevokeObjectURL(url); } catch { }
+        }
+    }
+
     // TJ's SW-BYPASS file-read isolation: read the whole seeded file into a Blob via TorrentFileInfo.BlobAsync
     // (exercises OUR cross-piece byte assembly from OPFS), make a blob: URL (NOT fetch-intercepted by the SW),
     // and feed it straight to the <video>. A pass proves our read/offsets are correct independent of the SW;
@@ -474,6 +498,9 @@ public abstract partial class WebTorrentTestBase
             var file = torrent.Files![0];
             blob = await file.BlobAsync();
             if (blob == null) throw new Exception($"/{assetName}: BlobAsync returned null");
+            using (var ab = await blob.ArrayBuffer())
+            using (var u8 = new Uint8Array(ab))
+                if (!u8.ReadBytes().AsSpan().SequenceEqual(data)) throw new Exception($"/{assetName}: the blob's bytes are not the file's");
             objUrl = blob.ToObjectURL();   // blob: URL — the service worker is NOT involved
 
             video = new HTMLVideoElement { Muted = true, PlaysInline = true, AutoPlay = true, Preload = "auto" };
@@ -488,6 +515,8 @@ public abstract partial class WebTorrentTestBase
             if (await Task.WhenAny(metaTcs.Task, Task.Delay(timeoutSec * 1000)) != metaTcs.Task)
             {
                 var verr = video.Error;
+                // Safari 17 plays this WebM from its address and from no blob, also without our code.
+                if (!await PlaysAsBlobAsync(data, timeoutSec)) throw new UnsupportedTestException($"this browser does not play /{assetName} from a blob");
                 throw new Exception(
                     $"/{assetName} as a BLOB URL (SW BYPASSED, blobSize={blob.Size}, src={data.Length}B) never demuxed: " +
                     $"readyState={video.ReadyState} err={(verr != null ? $"code={verr.Code} msg='{verr.Message}'" : "null")} " +

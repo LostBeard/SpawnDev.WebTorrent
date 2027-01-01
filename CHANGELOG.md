@@ -4,6 +4,8 @@
 
 SpawnDev.RTC 2.5.31 -> 2.5.32.
 
+- **Fix: in Safari 16 and 17 no torrent video or other `/webtorrent/` address worked.** MP4 plays there now; WebM does not yet. Those Safaris lose a `let` of a block that a function of the same block uses, so the service worker threw
+  before it answered, and the request went to the network. It is a `var` now.
 - **Fix: when the first connection to a peer failed, nothing tried again before the tracker's next regular announce,** up to two minutes later with our hub. Now the client asks the tracker again
   after about 8, 16 and 30 s, as long as a peer was tried and not reached, or the tracker counts others and none was heard of.
 

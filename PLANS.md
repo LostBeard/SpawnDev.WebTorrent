@@ -35,6 +35,6 @@ or before that may be missing: add them when they turn up. Technical plans are i
 
 ## Open, found by us
 
-- Safari 17: videos played through the service worker do not start (`Stream_*`, 4 tests), with 4.2.32 as well.
 - The speed floor of `PieceHashEngine_BrowserThroughput_StaysAboveItsRegressionFloor` (35 MB/s) was set on one fast computer. NV1080 (i7-4770) reaches 29 to 32 MB/s with 4.2.32 and 4.2.33 alike, so it fails there without a fault. It needs a floor that goes by the computer's own speed, not a lower number.
+- Safari 16 and 17: a WebM played through the service worker does not start (`Stream_VP9_ViaSW_Demuxes`; from its own address it plays, from a blob not even without our code), and a jump in a video that is still downloading does not end (`Stream_ServiceWorker_RealVideoElement_StreamsAndSeeksWhileDownloading`). Safari 18 is fine.
 - Desktop programs get `[RtcPeer][PC-DIAG]`, `[RtcPeer][CH-CLOSE-DIAG]` and `[Discovery]` lines on the console without asking for them; only with `VerboseLogging`.

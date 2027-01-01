@@ -207,7 +207,9 @@ if (typeof window !== 'undefined') {
     // concurrently made the moov's pieces arrive inconsistently (loadedmetadata stalled at random). The
     // handshake is quick (the client replies with headers immediately), so this never blocks on a stream body
     // - the bodies still pull concurrently after their handshakes complete.
-    let webtorrentFifoChain = Promise.resolve();
+    // var, not let: Safari 16 and 17 lose a let of this block when a function of the block uses it ("Can't find variable"). The worker then threw before
+    // it answered, and every /webtorrent/ request went to the network.
+    var webtorrentFifoChain = Promise.resolve();
     function handleWebtorrentStreamFifo(event) {
         const result = webtorrentFifoChain.then(() => handleWebtorrentStream(event));
         // Advance the queue once THIS request's handshake resolves (or fails) - never let one wedge the rest.

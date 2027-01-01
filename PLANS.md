@@ -36,3 +36,4 @@ or before that may be missing: add them when they turn up. Technical plans are i
 ## Open, found by us
 
 - In Safari 18 and 27 at BrowserStack, three clients in one page sometimes do not connect through the hub within 45 s; the second try takes 4 s. Seen on 12-31 with 4.2.32 as well as 4.2.33 (test `Torrent_PeerThatLeaves_DisappearsFromTheOtherSide`, which now says what each side had).
+- The speed floor of `PieceHashEngine_BrowserThroughput_StaysAboveItsRegressionFloor` (35 MB/s) was set on one fast computer. NV1080 (i7-4770) reaches 29 to 32 MB/s with 4.2.32 and 4.2.33 alike, so it fails there without a fault. It needs a floor that goes by the computer's own speed, not a lower number.

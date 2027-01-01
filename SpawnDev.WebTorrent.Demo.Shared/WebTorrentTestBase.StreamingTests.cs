@@ -31,6 +31,27 @@ public abstract partial class WebTorrentTestBase
         await client.DisposeAsync();
     }
 
+    /// <summary>The address ends in the file's name (Safari 16 and 17 tell a WebM by it), whatever is in the name, and still names the same file.</summary>
+    [TestMethod]
+    public async Task Stream_StreamURL_EndsInTheFileName()
+    {
+        var client = CreateIsolatedClient();
+        try
+        {
+            foreach (var name in new[] { "clip.webm", "a b#1?x=%20&.webm", "\u00fcber \u65e5\u672c.webm", "webtorrent", "7" })
+            {
+                var torrent = await client.SeedAsync(name, MakeDeterministicData(1000 + name.Length, seed: 801));
+                var url = torrent.Files![0].StreamURL!;
+                var address = new Uri("https://example.com/app" + url);
+                if (Uri.UnescapeDataString(address.AbsolutePath.Split('/')[^1]) != name || address.Query != "" || address.Fragment != "") throw new Exception($"{name}: {url}");
+                if (!ServiceWorkerStreamHandler.TryParseStreamUrl(address.AbsoluteUri, out var hash, out var index) || hash != torrent.WireInfoHashHex || index != 0)
+                    throw new Exception($"{name}: {url} is read as {hash} / {index}");
+            }
+            if (!ServiceWorkerStreamHandler.TryParseStreamUrl("https://example.com/webtorrent/abc/3", out var old, out var three) || old != "abc" || three != 3) throw new Exception("an address without a name is not read any more");
+        }
+        finally { await client.DisposeAsync(); }
+    }
+
     [TestMethod]
     public async Task Stream_FileReadAsync_OnDemand()
     {

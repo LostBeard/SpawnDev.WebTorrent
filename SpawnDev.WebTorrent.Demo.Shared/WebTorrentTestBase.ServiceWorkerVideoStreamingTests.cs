@@ -241,7 +241,9 @@ public abstract partial class WebTorrentTestBase
                 var serr = video.Error;
                 throw new Exception(
                     $"video never fired seeked after seeking to {target:F1}s — readyState={video.ReadyState} " +
-                    $"currentTime={video.CurrentTime:F2} err={(serr != null ? $"code={serr.Code}" : "null")}. " +
+                    $"currentTime={video.CurrentTime:F2} err={(serr != null ? $"code={serr.Code}" : "null")} " +
+                    $"seeking={video.JSRef!.Get<bool>("seeking")} paused={video.JSRef!.Get<bool>("paused")} network={video.JSRef!.Get<int>("networkState")} events=[{string.Join(" ", videoEvents.TakeLast(9))}] " +
+                    $"log=[{string.Join(" ; ", StreamRequest.DebugStreamLog.TakeLast(4))}]. " +
                     $"picker: {torrent.DebugSelectionState()}. seekLog=[{string.Join(" ; ", StreamRequest.DebugStreamLog)}]");
             }
 

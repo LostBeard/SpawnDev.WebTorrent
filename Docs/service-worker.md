@@ -68,7 +68,9 @@ fetch('/webtorrent-sw-check').then(r => r.json())
 
 Useful for the page to confirm "yes, the SW is wired, streaming will work" before calling `Torrent.Files[0].StreamURL`. Returns 503 with `{ active: false }` if the SW is somehow not in control.
 
-### 2. `/webtorrent/{infoHash}/{fileIdx}[?...]` — torrent stream interceptor
+### 2. `/webtorrent/{infoHash}/{fileIdx}[/{fileName}]` — torrent stream interceptor
+
+Only the index counts. `StreamURL` adds the name because Safari 16 and 17 play a WebM only from a path that ends in `.webm`.
 
 The SW does **not** hold the pieces — those live in OPFS in the page context. Instead it runs a request/response protocol over `MessageChannel`:
 
@@ -98,7 +100,7 @@ Once the SW is active, every `Torrent.Files[i]` exposes:
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `file.StreamURL` | `string` | `/webtorrent/{infoHash}/{fileIdx}` — drop into `<video src=...>` / `<audio src=...>` directly. |
+| `file.StreamURL` | `string` | `/webtorrent/{infoHash}/{fileIdx}/{fileName}` — drop into `<video src=...>` / `<audio src=...>` directly. |
 | `file.StreamTo(elem)` | `Task` | Sets `elem.SrcObject` / `elem.Src` for a typed `HTMLMediaElement`. |
 | `file.CreateReadStream(start, end)` | `Stream` | .NET `Stream` over the file range. |
 | `file.ReadAsync(offset, length)` | `Task<byte[]>` | One-shot range read. |

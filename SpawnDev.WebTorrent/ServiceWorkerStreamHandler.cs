@@ -87,7 +87,7 @@ public class ServiceWorkerStreamHandler : IAsyncBackgroundService, IDisposable
         }
     }
 
-    private static bool TryParseStreamUrl(string requestUrl, out string infoHash, out int fileIdx)
+    internal static bool TryParseStreamUrl(string requestUrl, out string infoHash, out int fileIdx)
     {
         infoHash = "";
         fileIdx = -1;
@@ -113,9 +113,16 @@ public class ServiceWorkerStreamHandler : IAsyncBackgroundService, IDisposable
     /// <see cref="Torrent.InfoHash"/>) route through their 20-byte wire prefix
     /// instead of breaking the URL with an empty path segment.
     /// </summary>
+    /// <remarks>
+    /// The file's name follows the index once the files are known: Safari 16 and 17 play a WebM only from a path that ends in <c>.webm</c>, whatever
+    /// the Content-Type says. Only the index counts; an address without the name works as well.
+    /// </remarks>
     public static string GetStreamUrl(Torrent torrent, int fileIndex)
     {
-        return $"/webtorrent/{torrent.WireInfoHashHex}/{fileIndex}";
+        var url = $"/webtorrent/{torrent.WireInfoHashHex}/{fileIndex}";
+        if (torrent.Files is not { } files || fileIndex < 0 || fileIndex >= files.Length) return url;
+        var name = (files[fileIndex].Name ?? "").Split('/', '\\')[^1];
+        return name is "" or "." or ".." ? url : $"{url}/{Uri.EscapeDataString(name)}"; // the browser would resolve the dots
     }
 
     /// <summary>
@@ -124,7 +131,7 @@ public class ServiceWorkerStreamHandler : IAsyncBackgroundService, IDisposable
     public static string GetStreamUrl(Torrent torrent, TorrentFileInfo file)
     {
         var fileIdx = torrent.Files != null ? System.Array.IndexOf(torrent.Files, file) : -1;
-        return $"/webtorrent/{torrent.WireInfoHashHex}/{fileIdx}";
+        return GetStreamUrl(torrent, fileIdx);
     }
 
     public void Dispose()

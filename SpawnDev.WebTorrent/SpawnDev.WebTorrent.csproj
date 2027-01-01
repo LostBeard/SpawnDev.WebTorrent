@@ -11,7 +11,7 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<!-- A published app keeps only what it uses of this library. Sets IsTrimmable and turns on the trim and AOT warnings. -->
 		<IsAotCompatible>true</IsAotCompatible>
-		<Version>4.2.34</Version>
+		<Version>4.2.35-local.1</Version>
 		<PackageReleaseNotes>v4.2.34: peers connect reliably in Safari and on iPhones, and one that leaves is noticed at once (SpawnDev.RTC 2.5.31). Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>

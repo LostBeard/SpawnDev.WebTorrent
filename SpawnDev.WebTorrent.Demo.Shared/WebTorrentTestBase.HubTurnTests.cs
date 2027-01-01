@@ -66,6 +66,10 @@ public abstract partial class WebTorrentTestBase
             var candidates = new System.Collections.Concurrent.ConcurrentQueue<string>();
             pc1.OnIceCandidate += c => { if (c != null && !string.IsNullOrEmpty(c.Candidate)) { candidates.Enqueue("1 " + c.Candidate); _ = pc2.AddIceCandidate(c); } };
             pc2.OnIceCandidate += c => { if (c != null && !string.IsNullOrEmpty(c.Candidate)) { candidates.Enqueue("2 " + c.Candidate); _ = pc1.AddIceCandidate(c); } };
+            // Once, on 2027-01-01, neither connection had a relay address after 60 s, and nothing said why.
+            var said = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            pc1.OnIceCandidateError += e => said.Enqueue($"1 {e.ErrorCode} {e.ErrorText} {e.Url}");
+            pc2.OnIceCandidateError += e => said.Enqueue($"2 {e.ErrorCode} {e.ErrorText} {e.Url}");
             var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             pc2.OnDataChannel += ch => ch.OnStringMessage += m => received.TrySetResult(m);
             var dc1 = pc1.CreateDataChannel("hub-turn");
@@ -85,7 +89,8 @@ public abstract partial class WebTorrentTestBase
 
             // 1. Allocation: the runtime's TURN client was accepted by the hub's tracker-gated TURN server.
             if (!candidates.Any(c => c.StartsWith("1 ") && c.Contains(" typ relay")) || !candidates.Any(c => c.StartsWith("2 ") && c.Contains(" typ relay")))
-                throw new Exception($"both peers must gather a relay candidate from the hub (got: {string.Join(" | ", candidates)})");
+                throw new Exception($"both peers must gather a relay candidate from the hub (got: {string.Join(" | ", candidates)}; gathering {pc1.IceGatheringState}, {pc2.IceGatheringState}; "
+                    + $"trackers connected {string.Join(", ", trackers.Select(t => t.Connected))}; errors: {string.Join(" | ", said)})");
             if (candidates.Any(c => !c.Contains(" typ relay")))
                 throw new Exception("relay-only ICE gathered a non-relay candidate");
             // 2. Relay to relay through the hub.

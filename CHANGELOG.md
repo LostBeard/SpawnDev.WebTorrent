@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.2.35 (not released)
+
+SpawnDev.RTC 2.5.31 -> 2.5.32.
+
+- **Fix: when the first connection to a peer failed, nothing tried again before the tracker's next regular announce,** up to two minutes later with our hub. Now the client asks the tracker again
+  after about 8, 16 and 30 s, as long as a peer was tried and not reached, or the tracker counts others and none was heard of.
+
 ## 4.2.34 (2026-12-31)
 
 SpawnDev.RTC 2.5.30 -> 2.5.31. SpawnDev.WebTorrent.Server stays at 4.2.8.

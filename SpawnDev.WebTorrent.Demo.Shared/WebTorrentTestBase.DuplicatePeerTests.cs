@@ -309,6 +309,51 @@ public abstract partial class WebTorrentTestBase
     }
 
     /// <summary>
+    /// Two peers whose first connection fails are connected within seconds. They met again with the next regular announce only, 30 s later with our tracker and minutes with others.
+    /// </summary>
+    [TestMethod(Timeout = 90000)]
+    public async Task<string> Tracker_FirstConnectionFails_IsMadeUpForSoon()
+    {
+        WebTorrentClient NewClient() => new(new WebTorrentClientOptions { EnableDht = false, EnableLsd = false, DefaultTrackers = System.Array.Empty<string>() });
+        await using var one = NewClient(); await using var two = NewClient();
+        var room = RandomNumberGenerator.GetBytes(20);
+        int lost = 0, answered = 0;
+        var trackers = new List<WebSocketTracker>();
+        var connected = new List<Task>();
+        try
+        {
+            async Task JoinAsync(WebTorrentClient client)
+            {
+                var tracker = WebSocketTracker.Acquire(TestTracker, client.PeerIdBuffer, client.CreatePeer);
+                trackers.Add(tracker);
+                TaskCompletionSource open = new(TaskCreationOptions.RunContinuationsAsynchronously), heard = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                connected.Add(open.Task);
+                tracker.Subscribe(room, _ => { }, initiator =>
+                {
+                    var peer = client.CreatePeer(initiator);
+                    peer.OnConnect += () => open.TrySetResult();
+                    // The first one that answers is gone when its answer arrives.
+                    if (!initiator && Interlocked.Increment(ref answered) == 1)
+                        peer.OnSignal += s => { if (s.Type == "answer") { Interlocked.Increment(ref lost); _ = Task.Run(async () => { await Task.Yield(); await peer.DisposeAsync(); }); } };
+                    return peer;
+                }, _ => heard.TrySetResult());
+                await tracker.AnnounceAsync(room, new AnnounceOptions { Event = "started", Left = 1, Numwant = 1 });
+                await heard.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            await JoinAsync(one);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            await JoinAsync(two);
+            try { await Task.WhenAll(connected).WaitAsync(TimeSpan.FromSeconds(60)); }
+            catch (TimeoutException) { throw new Exception($"not connected after 60 s ({lost} connection lost, {answered} answers)"); }
+            var took = clock.Elapsed.TotalSeconds;
+            if (lost != 1) throw new Exception("the first connection was not lost, so this tests nothing");
+            if (took > 24) throw new Exception($"connected only after {took:F1} s");
+            return $"connected after {took:F1} s, with the first connection lost";
+        }
+        finally { foreach (var tracker in trackers) { tracker.Unsubscribe(room); await tracker.ReleaseAsync(); } }
+    }
+
+    /// <summary>
     /// The torrents of a client share one socket per tracker, and it closes with the last of them (as in the JS client). Every client that ended
     /// used to leave its tracker sockets open for as long as the page or process lived.
     /// </summary>

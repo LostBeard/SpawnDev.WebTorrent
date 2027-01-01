@@ -401,6 +401,10 @@ public class WebSocketTracker : IAsyncDisposable
         private volatile TrackerUpdate? _swarm;
         private readonly ConcurrentDictionary<string, byte> _metHere = new();
 
+        // A swarm has more peers than anybody connects to, so only these make the client ask again soon: peers that were tried and not reached, or nobody having been heard of although
+        // the tracker counts others. Without it a first connection that failed was made up for with the next regular announce only, 30 s to some minutes later.
+        public int Missing(int others) => _closed || others <= 0 ? 0 : _metHere.IsEmpty ? 1 : Math.Min(others, _gate.Unreached());
+
         /// <summary>The options of the newest announce, for <see cref="AnnounceAgain"/>.</summary>
         public volatile AnnounceOptions? LastAnnounce;
         /// <summary>See <see cref="TakeWaitingAnnounce"/>.</summary>

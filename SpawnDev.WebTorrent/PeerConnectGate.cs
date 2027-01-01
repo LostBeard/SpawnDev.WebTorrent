@@ -28,6 +28,7 @@ internal sealed class PeerConnectGate
     private readonly string _ownId;
     private readonly Func<string, bool>? _unneeded;
     private readonly Dictionary<string, List<Attempt>> _peers = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _unreached = new(StringComparer.Ordinal); // tried, and not connected since
 
     /// <param name="ownId">This client's peer id, lowercase hex.</param>
     /// <param name="unneeded">Given a peer id (lowercase hex), true while no WebRTC connection to it is wanted (it is connected another way).</param>
@@ -55,9 +56,18 @@ internal sealed class PeerConnectGate
                 list.RemoveAt(theirs);
             }
             var attempt = new Attempt { WeInitiated = weInitiated, Started = Environment.TickCount64 };
+            if (!list.Exists(a => a.Connected)) _unreached.Add(remoteId);
             list.Add(attempt);
             return attempt;
         }
+    }
+
+    /// <summary>How many peers were tried and never connected, or are being tried: for these it is worth asking the tracker again soon.</summary>
+    public int Unreached()
+    {
+        string[] ids;
+        lock (_peers) ids = _unreached.ToArray();
+        return ids.Count(id => _unneeded?.Invoke(id) != true);
     }
 
     /// <summary>Connections to this peer, made or being made; as many as there may be when it is connected another way.</summary>
@@ -71,7 +81,7 @@ internal sealed class PeerConnectGate
     public void Attach(string remoteId, Attempt attempt, SimplePeer peer)
     {
         attempt.Peer = peer;
-        peer.OnConnect += () => attempt.Connected = true;
+        peer.OnConnect += () => { attempt.Connected = true; lock (_peers) _unreached.Remove(remoteId); };
         peer.OnClose += () => End(remoteId, attempt);
     }
 

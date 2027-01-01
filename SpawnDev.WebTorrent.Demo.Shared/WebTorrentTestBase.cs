@@ -25,8 +25,9 @@ public abstract partial class WebTorrentTestBase
     /// </summary>
     protected static bool AtHome => !OperatingSystem.IsBrowser() || SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string>("location.port") == "5562";
 
-    /// <summary>The tracker of the test run, on no one else's network.</summary>
-    protected static string TestTracker => AtHome ? "ws://localhost:5561/announce" : $"wss://{SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string>("location.host")}/announce";
+    /// <summary>The tracker of the test run, on no one else's network. The public demo has none beside it (GitHub Pages), so there it is our hub.</summary>
+    protected static string TestTracker => AtHome ? "ws://localhost:5561/announce"
+        : SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string>("location.host") is var host && host.EndsWith(".github.io") ? "wss://hub.spawndev.com:44365/announce" : $"wss://{host}/announce";
 
     /// <summary>Whether the browser says it is <paramref name="name"/>, for what a browser does differently from the others. Chrome says it is Safari too.</summary>
     protected static bool BrowserIs(string name) => OperatingSystem.IsBrowser() && SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Get<string>("navigator.userAgent") is { } agent

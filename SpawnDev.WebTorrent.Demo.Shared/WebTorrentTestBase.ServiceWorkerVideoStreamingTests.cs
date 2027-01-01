@@ -383,7 +383,7 @@ public abstract partial class WebTorrentTestBase
             using (var body = doc.Body!) body.AppendChild(video);
             var metaTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             onMeta = _ => metaTcs.TrySetResult(); video.OnLoadedMetadata += onMeta;
-            video.Src = "/faststart.mp4"; video.Load();
+            video.Src = "faststart.mp4"; video.Load();
             if (await Task.WhenAny(metaTcs.Task, Task.Delay(20000)) != metaTcs.Task)
             {
                 var verr = video.Error;
@@ -423,7 +423,7 @@ public abstract partial class WebTorrentTestBase
             var metaTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             onMeta = _ => metaTcs.TrySetResult();
             video.OnLoadedMetadata += onMeta;
-            video.Src = "/test.webm";   // plain static VP9 file, NOT the SW torrent stream
+            video.Src = "test.webm";   // plain static VP9 file, NOT the SW torrent stream
             video.Load();
             if (await Task.WhenAny(metaTcs.Task, Task.Delay(20000)) != metaTcs.Task)
             {

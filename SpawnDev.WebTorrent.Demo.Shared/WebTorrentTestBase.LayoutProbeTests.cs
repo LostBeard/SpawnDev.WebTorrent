@@ -42,6 +42,8 @@ public abstract partial class WebTorrentTestBase
 
         var fs = Client.AsyncFileSystem
             ?? throw new UnsupportedTestException("no AsyncFileSystem on the shared client");
+        if (!SpawnDev.SpawnJS.SpawnJSRuntime.Instance.Has("FileSystemFileHandle.prototype.createWritable"))
+            throw new UnsupportedTestException("the probe writes with createWritable, which this browser does not have (Safari before 26)");
 
         // Constant 64 MiB per config; entry count varies 64x against entry size. HeldHandles = 8 mirrors
         // AsyncFSChunkStore's real LRU, so this measures the store's actual behaviour, not an ideal one.

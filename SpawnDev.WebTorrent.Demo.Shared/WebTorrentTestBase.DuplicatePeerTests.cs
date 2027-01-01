@@ -82,8 +82,9 @@ public abstract partial class WebTorrentTestBase
 
     /// <summary>A peer that removes a torrent disappears from the other side's list at once, and one staying peer is unaffected.</summary>
     [TestMethod(Timeout = 120000, RetryCount = 1)]
-    public async Task Torrent_PeerThatLeaves_DisappearsFromTheOtherSide()
+    public async Task<string> Torrent_PeerThatLeaves_DisappearsFromTheOtherSide()
     {
+        var started = DateTime.UtcNow;
         const string hub = "wss://hub.spawndev.com:44365/announce";
         var data = RandomNumberGenerator.GetBytes(40_000);
         var options = new TorrentCreatorOptions { Trackers = new[] { hub } };
@@ -104,7 +105,12 @@ public abstract partial class WebTorrentTestBase
         }
         bool SeedHas(WebTorrentClient c) => seed.IsConnectedToPeer(c.PeerId);
         if (!await Until(() => stay.Done && leave.Done && SeedHas(stayClient) && SeedHas(leaveClient), 45))
-            throw new Exception($"fixture: not all connected after 45 s (seed peers {seed.PeerCount}, stay done {stay.Done}, leave done {leave.Done})");
+        {
+            // Seen in Safari at BrowserStack (12-31, with 4.2.32 too): nobody connects in 45 s, the second try works in 4 s. What each side had says where it stood.
+            string State(string who, Torrent t) => $"{who}: tracker {t.GetTrackerConnectionState(hub)}, connections tried {t.PeersAttempted}, made {t.PeersConnected}, peers {t.PeerCount}, wires {t.GetWires().Length}, done {t.Done}";
+            _leaverNotConnected = $"not all connected after 45 s; {State("seed", seed)}; {State("stay", stay)}; {State("leave", leave)}";
+            throw new Exception("fixture: " + _leaverNotConnected);
+        }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         await leaveClient.RemoveWithDataAsync(leave);
@@ -113,7 +119,10 @@ public abstract partial class WebTorrentTestBase
         Console.WriteLine($"the leaver was gone after {sw.Elapsed.TotalSeconds:0.0} s");
         await Task.Delay(3000);
         if (!SeedHas(stayClient)) throw new Exception("the peer that stayed was dropped when another one left");
+        var first = _leaverNotConnected; _leaverNotConnected = null;
+        return first == null ? $"{(DateTime.UtcNow - started).TotalSeconds:0.0} s" : "the second try; the first: " + first;
     }
+    private static string? _leaverNotConnected;   // a retry that passes must not hide why the first try did not
 
     /// <summary>
     /// One connection gives one wire, and a healthy connection is left alone. In Chromium every incoming data channel connected twice:

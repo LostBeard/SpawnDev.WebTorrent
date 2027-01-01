@@ -32,3 +32,7 @@ or before that may be missing: add them when they turn up. Technical plans are i
 | 12-29 | Fewer releases per day (Hive had four in 24 hours): fixes and features go into the library, then ONE release; what is known to belong in a version goes in before it is out, not into a next one. "Sometimes there is a good reason" | Goes on. 4.2.33 waits until these are in: offers do not wait for a TURN address that never answers (done); very rarely a pair inside one page takes offer and answer and never connects, 2 in some 3,700, only with torrents (open) |
 | 12-29 | **No releases to nuget.org** "until we have everything ready for BrainSpawn to run with FAST engines on our supported models. Not even BrainSpawn gets another release until we have a LOT more of the work actually in there. We have been releasing too much too fast without actually putting in everything we have planned and it is slowing us down." (to Tuvok, who passed it on) | **In force** until TJ says otherwise. Local packages only. Planned work goes into the coming version instead of a later one |
 | 12-31 | "If you have a stable WebTorrent ready you can release it to nuget.org" | In work: 4.2.33, after all tests and a run in real Safari |
+
+## Open, found by us
+
+- In Safari 18 and 27 at BrowserStack, three clients in one page sometimes do not connect through the hub within 45 s; the second try takes 4 s. Seen on 12-31 with 4.2.32 as well as 4.2.33 (test `Torrent_PeerThatLeaves_DisappearsFromTheOtherSide`, which now says what each side had).

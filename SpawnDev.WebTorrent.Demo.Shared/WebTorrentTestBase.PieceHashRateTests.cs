@@ -47,7 +47,7 @@ public abstract partial class WebTorrentTestBase
     private const int HashProbeRounds = 3;                // best-of, so one hiccup cannot set the number
 
     [TestMethod(Timeout = 300000)]
-    public async Task PieceHashEngine_BrowserThroughput_StaysAboveItsRegressionFloor()
+    public async Task<string> PieceHashEngine_BrowserThroughput_StaysAboveItsRegressionFloor()
     {
         if (!OperatingSystem.IsBrowser())
             throw new UnsupportedTestException("this measures the browser/WASM hash path");
@@ -104,5 +104,6 @@ public abstract partial class WebTorrentTestBase
                 + $"A 4 MiB piece now costs {net:F0} ms and rescanning a 2.4 GB torrent ~{2400 / netRate:F0} s, "
                 + $"all of it blocking WASM. SubtleCrypto did the same work at {jsRate:F0} MB/s in the same "
                 + $"run. If this fires under `dotnet run` rather than PMT, suspect the build first || {report}");
+        return report;
     }
 }

@@ -8,6 +8,13 @@ SpawnDev.RTC 2.5.31 -> 2.5.32.
   before it answered, and the request went to the network. It is a `var` now.
 - **Fix: in Safari 16 and 17 a WebM did not play through the service worker.** They go by the end of the path, so `StreamURL` ends in the file's name now: `/webtorrent/{infoHash}/{index}/{name}`.
   Addresses without the name work as before. From a blob these Safaris play no WebM at all.
+- **Fix: a web seed that fails was asked again at once, without end.** A server that answered 404, was down or sent wrong bytes got as many requests as it could answer (7800 per second on one PC).
+  Now it rests 250 ms after the first failure and twice as long after each further one, up to 10 s, and is used again as soon as it works.
+- **Fix: a web seed downloaded far more than the file** when the pieces are smaller than 1 MiB and .NET holds them (desktop, or a browser without file storage): 388 MB for a file of 8 MB in pieces of
+  16 KiB. It reads 1 MiB ahead, and the next piece was taken from somewhere else. Now it goes on where it is, and reads ahead only what is missing.
+- **Fix: one wrong piece from a web seed could stop a download for good,** because the same bytes were taken again from what was read ahead.
+- **Fix: with a web seed the page stood still most of the time in Safari 16 and 17,** and a jump in a video took longer than 30 s. The search for the next piece went through the whole torrent
+  thousands of times although the web seed had all its requests open.
 - **Fix: when the first connection to a peer failed, nothing tried again before the tracker's next regular announce,** up to two minutes later with our hub. Now the client asks the tracker again
   after about 8, 16 and 30 s, as long as a peer was tried and not reached, or the tracker counts others and none was heard of.
 

@@ -12,7 +12,7 @@ public class WebConn : IAsyncDisposable
 {
     // Constants matching JS exactly
     public const int SocketTimeout = 60_000;   // 60s HTTP timeout
-    public const int RetryDelay = 10_000;      // 10s before re-announcing piece after HTTP failure
+    public const int RetryDelay = 10_000;      // the longest rest after failures in a row
 
     // ========================
     // STATE
@@ -131,14 +131,6 @@ public class WebConn : IAsyncDisposable
             if (WebTorrentClient.VerboseLogging)
                 Console.WriteLine($"[WebConn] HandleRequest piece={pieceIndex} offset={offset} len={length} FAILED: {ex.GetType().Name}: {ex.Message}");
 
-            // On HTTP failure, wait RetryDelay then re-announce the piece
-            _ = Task.Run(async () =>
-            {
-                await Task.Delay(RetryDelay);
-                if (!Destroyed)
-                    await WireInstance.Have(pieceIndex);
-            });
-
             respond(ex, null);
         }
     }
@@ -150,34 +142,81 @@ public class WebConn : IAsyncDisposable
     // (the ~1 MiB span bounds the worst-case wait). See Plans/lazy-hash-torrents.md.
     internal static int ReadAheadSpan = 1 * 1024 * 1024;
     private readonly SemaphoreSlim _readAheadLock = new(1, 1);
-    private long _bufStart = -1;
-    private byte[]? _buf;
+    // The last two spans, newest first: when the next one is fetched, the last pieces of the one before are often still to be read.
+    private volatile (long Start, byte[] Data)[] _spans = [];
+
+    private byte[]? FromSpans(long start, int length)
+    {
+        foreach (var (at, data) in _spans)
+            if (start >= at && start + length <= at + data.Length) return data.AsSpan((int)(start - at), length).ToArray();
+        return null;
+    }
+
+    // The stretch of pieces this web seed is being asked for: where it starts, and its last piece so far.
+    private long _runStart = -1;
+    private int _runLast = -1;
+
+    private int _failures;
+    private long _restsUntil;
+
+    /// <summary>True while this web seed is left alone after a failure.</summary>
+    internal bool Resting => Environment.TickCount64 < Volatile.Read(ref _restsUntil);
+
+    /// <summary>
+    /// A request failed, or a piece from here was wrong. What was read ahead is dropped, and nothing is asked for a while: 250 ms, twice as
+    /// long after each further failure, at most <see cref="RetryDelay"/>. Returns how long, or 0 when it rests already. Until 4.2.35 a
+    /// web server that was down or sent wrong bytes was asked again at once, without end.
+    /// </summary>
+    internal int Failed()
+    {
+        _spans = [];
+        lock (PickGate)
+        {
+            if (Resting) return 0;
+            int rest = Math.Min(250 << Math.Min(_failures++, 6), RetryDelay);
+            Volatile.Write(ref _restsUntil, Environment.TickCount64 + rest);
+            return rest;
+        }
+    }
+
+    /// <summary>A piece from here was right.</summary>
+    internal void Worked() => _failures = 0;
+
+    /// <summary>One pass at a time picks for this web seed, or two passes take the next piece from each other and both jump.</summary>
+    internal readonly object PickGate = new();
+
+    /// <summary>A piece was requested here: it goes on with the stretch, or starts a new one.</summary>
+    internal void Requested(int piece)
+    {
+        if (piece != NextInRun) _runStart = (long)piece * _torrent.PieceLength;
+        _runLast = piece;
+    }
+
+    /// <summary>
+    /// The piece to ask for next, as long as it lies in the span that one GET fetches; otherwise -1, and the picker chooses freely.
+    /// Until 4.2.35 it always chose freely: with rarest first that is a random place each time, so nearly every piece cost a whole
+    /// span (388 MB sent for a file of 8 MB in pieces of 16 KiB).
+    /// </summary>
+    internal int NextInRun
+        => _runLast >= 0 && (_runLast + 2L) * _torrent.PieceLength - _runStart <= ReadAheadSpan ? _runLast + 1 : -1;
 
     private async Task<byte[]> FetchSingleFileCoalescedAsync(string fileUrl, long start, int length)
     {
-        // Fast path: fully inside the current buffer (lock-free snapshot of the buffer references).
-        var buf = _buf; var bs = _bufStart;
-        if (buf != null && start >= bs && start + length <= bs + buf.Length)
-            return buf.AsSpan((int)(start - bs), length).ToArray();
+        if (FromSpans(start, length) is { } there) return there;
 
         await _readAheadLock.WaitAsync();
         try
         {
             // Re-check: a concurrent request may have just filled a covering span.
-            buf = _buf; bs = _bufStart;
-            if (buf != null && start >= bs && start + length <= bs + buf.Length)
-                return buf.AsSpan((int)(start - bs), length).ToArray();
+            if (FromSpans(start, length) is { } meanwhile) return meanwhile;
 
-            // Miss: fetch a fresh ~1 MiB span starting AT this request (so the requested bytes sit at span[0..])
-            // and the following contiguous pieces are served from the buffer with no further GETs. Never shrink
-            // below the request, never run past EOF.
-            long total = _torrent.Length;
-            int spanLen = (int)Math.Min(Math.Max((long)ReadAheadSpan, length), total - start);
-            var span = await FetchRangeAsync(fileUrl, start, start + spanLen - 1, total);
-            _buf = span;
-            _bufStart = start;
-            int avail = Math.Min(length, span.Length);
-            return span.AsSpan(0, avail).ToArray();
+            // Miss: fetch a fresh span of up to ~1 MiB, and the pieces in it are served from the buffer with no further GETs.
+            // It starts at the first piece of the stretch that is still open (the requests of one pass arrive here in any order),
+            // and ends before a piece that is there already or comes from another peer. Never less than the request.
+            var (from, to) = _torrent.WebSeedSpan(WireInstance, start, length, ReadAheadSpan);
+            var span = await FetchRangeAsync(fileUrl, from, to - 1, _torrent.Length);
+            _spans = [(from, span), .. _spans.Take(1)];
+            return span.AsSpan((int)(start - from), length).ToArray();
         }
         finally { _readAheadLock.Release(); }
     }

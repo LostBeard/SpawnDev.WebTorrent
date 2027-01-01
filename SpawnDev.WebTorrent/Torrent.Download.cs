@@ -227,6 +227,48 @@ public partial class Torrent
     // ========================
 
     /// <summary>
+    /// How many requests this wire may have open. The picker and <see cref="RequestBlock"/> have to go by the same number: until 4.2.35
+    /// the picker went by the speed for a web seed too, so with all its requests open it tried every piece of every selection, and each
+    /// was refused (7000 scans of the piece list per pass, 0.8 s in Safari 17).
+    /// </summary>
+    private int MaxOutstanding(Wire wire, double duration)
+        => wire.Type == "webSeed" ? MaxWebConns : GetBlockPipelineLength(wire, duration);
+
+    /// <summary>Leaves a web seed alone for a while after a failure, and picks again when the rest is over.</summary>
+    private void RestWebSeed(WebConn? seed)
+    {
+        if (seed?.Failed() is not (> 0 and var rest)) return;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(rest + 20);
+            UpdateWires();
+        });
+    }
+
+    /// <summary>What one GET of a web seed fetches for a request: the open requests right before it, and the pieces behind it that nobody else brings.</summary>
+    internal (long From, long To) WebSeedSpan(Wire wire, long start, int length, int maxSpan)
+    {
+        var open = new Dictionary<int, int>();   // piece -> first byte asked for
+        foreach (var r in wire.Requests.ToArray())
+            if (r != null) open[r.Piece] = open.TryGetValue(r.Piece, out var o) ? Math.Min(o, r.Offset) : r.Offset;
+        long end = start + length, from = start;
+        int first = (int)(start / PieceLength), next = (int)((end - 1) / PieceLength) + 1;
+        while (first > 0 && from == (long)first * PieceLength && open.TryGetValue(first - 1, out var offset)
+               && end - ((long)(first - 1) * PieceLength + offset) <= maxSpan)
+            from = (long)--first * PieceLength + offset;
+        long to = end;
+        // Behind it only when the request reaches the end of its piece
+        if (end == Math.Min((long)next * PieceLength, Length))
+            for (; next < Pieces.Length; next++)
+            {
+                var pieceEnd = Math.Min((next + 1L) * PieceLength, Length);
+                if (pieceEnd - from > maxSpan || Bitfield[next] || !(open.ContainsKey(next) || Pieces[next].HasUnreservedBlock)) break;
+                to = pieceEnd;
+            }
+        return (from, to);
+    }
+
+    /// <summary>
     /// Calculate number of outstanding requests to maintain for a wire.
     /// Formula: 2 + ceil(duration * downloadSpeed / blockLength)
     /// Respects peer's reqq (max outstanding requests) from BEP 10 handshake.
@@ -286,9 +328,7 @@ public partial class Torrent
         // chicken-and-egg for a web seed — it starts at ~1, so the wire runs one range at a time, so the
         // measured DownloadSpeed stays low, so the pipeline stays at ~1. Observed as one 4MB piece in flight
         // → model loads from the hub crawled far below LAN bandwidth.
-        int maxOutstanding = isWebSeed
-            ? MaxWebConns
-            : GetBlockPipelineLength(wire, PipelineMaxDuration);
+        int maxOutstanding = MaxOutstanding(wire, PipelineMaxDuration);
 
         if (wire.Requests.Count >= maxOutstanding) return false;
 
@@ -310,6 +350,9 @@ public partial class Torrent
         if (slot == -1) { Array.Resize(ref r, r.Length + 1); slot = r.Length - 1; _reservations[index] = r; }
         r[slot] = wire;
 
+        var seed = isWebSeed ? _webConns.FirstOrDefault(c => c.WireInstance == wire) : null;
+        seed?.Requested(index);
+
         int chunkOffset = piece.ChunkOffset(reservation);
         int chunkLength = isWebSeed ? piece.ChunkLengthRemaining(reservation) : piece.ChunkLength(reservation);
 
@@ -321,7 +364,7 @@ public partial class Torrent
 
             if (err != null)
             {
-                if (isWebSeed) piece.CancelRemaining(reservation);
+                if (isWebSeed) { piece.CancelRemaining(reservation); RestWebSeed(seed); }
                 else piece.Cancel(reservation);
                 UpdateWires();
                 return;
@@ -375,6 +418,7 @@ public partial class Torrent
                         return;
                     }
 
+                    seed?.Worked();
                     Pieces[index] = new Piece(0); // mark as done (length 0 = flushed)
                     SetPieceVerified(index, true);
                     _reservations.TryRemove(index, out _);  // piece done — drop its reservation array (leak fix)
@@ -392,6 +436,7 @@ public partial class Torrent
                     // Failed verification — reset piece
                     if (index == PieceCount - 1) LastCompletionNote = $"p{index} verify-FAIL len={buf.Length}";
                     Pieces[index] = new Piece(PieceLengthAt(index));
+                    RestWebSeed(seed);
                     OnWarning?.Invoke($"Piece {index} failed verification");
                 }
             }
@@ -507,7 +552,7 @@ public partial class Torrent
             {
                 if (Done) break;
                 if (Bitfield[p]) continue;                                        // already have / completed elsewhere
-                pending.Add(ProcessSpanPieceAsync(p, span, spanStart));
+                pending.Add(ProcessSpanPieceAsync(webConn, p, span, spanStart));
                 if (pending.Count >= batch)
                 {
                     await Task.WhenAll(pending);
@@ -567,7 +612,7 @@ public partial class Torrent
     /// <summary>Hash (compute+store for lazy, else verify) one piece from an in-memory span Uint8Array and store it
     /// to OPFS — all JS-side. Run bounded-concurrent by <see cref="ZeroCopySpanAsync"/> so no single chain hogs the
     /// WASM thread. The SubArray is a VIEW into the span (no copy).</summary>
-    private async Task ProcessSpanPieceAsync(int p, Uint8Array span, long spanStart)
+    private async Task ProcessSpanPieceAsync(WebConn seed, int p, Uint8Array span, long spanStart)
     {
         var piece = Pieces[p];                                                    // may be NULL — prefetched ahead of selection
         int pieceLen = PieceLengthAt(p);
@@ -613,6 +658,7 @@ public partial class Torrent
                 Pieces[p] = new Piece(PieceLengthAt(p));                               // re-arm; do NOT advertise
                 return;
             }
+            seed.Worked();
             Pieces[p] = new Piece(0);                                             // mark done (length 0 = flushed)
             SetPieceVerified(p, true);
             _reservations.TryRemove(p, out _);
@@ -623,6 +669,7 @@ public partial class Torrent
         else
         {
             Pieces[p] = new Piece(PieceLengthAt(p));                                   // re-arm for retry (non-lazy verify failure)
+            RestWebSeed(seed);
             OnWarning?.Invoke($"Piece {p} failed verification (zero-copy span)");
         }
     }
@@ -827,15 +874,22 @@ public partial class Torrent
     {
         if (wire.Destroyed || Paused || Destroyed) return;
 
-        int minOutstanding = GetBlockPipelineLength(wire, PipelineMinDuration);
+        int minOutstanding = MaxOutstanding(wire, PipelineMinDuration);
         if (wire.Requests.Count >= minOutstanding) return;
-        int maxOutstanding = GetBlockPipelineLength(wire, PipelineMaxDuration);
+        int maxOutstanding = MaxOutstanding(wire, PipelineMaxDuration);
 
         if (wire.PeerChoking) return;
 
         // Try selections: first without hotswap, then with
-        TrySelectWire(wire, maxOutstanding, false);
-        TrySelectWire(wire, maxOutstanding, true);
+        var web = wire.Type == "webSeed" ? _webConns.FirstOrDefault(c => c.WireInstance == wire) : null;
+        if (web == null) Select();
+        else lock (web.PickGate) { if (!web.Resting) Select(); }
+
+        void Select()
+        {
+            TrySelectWire(wire, maxOutstanding, false);
+            TrySelectWire(wire, maxOutstanding, true);
+        }
     }
 
     /// <summary>How many rarest-piece scans the picker has run (each is O(pieces)). Tests bound it per piece.</summary>
@@ -885,6 +939,17 @@ public partial class Torrent
             }
         }
 
+        // A web seed goes on where it is before it jumps: one GET brings several pieces.
+        var web = wire.Type == "webSeed" ? _webConns.FirstOrDefault(c => c.WireInstance == wire) : null;
+        bool FullAfterRun()
+        {
+            if (web != null)
+                for (int piece = web.NextInRun; piece >= 0 && PiecePriority(piece) != int.MinValue && RequestBlock(wire, piece, false); piece = web.NextInRun)
+                    if (wire.Requests.Count >= maxOutstanding) break;
+            return wire.Requests.Count >= maxOutstanding || ZeroCopyFull();
+        }
+        if (FullAfterRun()) return true;
+
         for (int i = 0; i < _selections.Length; i++)
         {
             var next = _selections.Get(i);
@@ -917,7 +982,7 @@ public partial class Torrent
                     while (RequestBlock(wire, piece, _critical.ContainsKey(piece) || hotswap) &&
                            wire.Requests.Count < maxOutstanding) { }
 
-                    if (wire.Requests.Count >= maxOutstanding || ZeroCopyFull()) return true;
+                    if (FullAfterRun()) return true;
                     tried.Add(piece);
                     tries++;
                 }

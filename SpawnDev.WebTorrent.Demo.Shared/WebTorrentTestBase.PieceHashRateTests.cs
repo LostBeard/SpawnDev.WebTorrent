@@ -43,6 +43,41 @@ namespace SpawnDev.WebTorrent.Demo.Shared;
 /// </remarks>
 public abstract partial class WebTorrentTestBase
 {
+    private const string JsSha256 = """
+        globalThis.wtSha256 ??= (() => {
+          const K = new Int32Array(64), H0 = [], W = new Int32Array(64);
+          for (let n = 2, c = 0; c < 64; n++) {
+            let prime = true;
+            for (let d = 2; d * d <= n; d++) if (n % d === 0) { prime = false; break; }
+            if (!prime) continue;
+            const part = (x) => ((x - Math.floor(x)) * 4294967296) | 0;
+            if (c < 8) H0.push(part(Math.sqrt(n)));
+            K[c++] = part(Math.cbrt(n));
+          }
+          return (data) => {
+            const full = new Uint8Array(Math.ceil((data.length + 9) / 64) * 64), v = new DataView(full.buffer), H = Int32Array.from(H0);
+            full.set(data); full[data.length] = 128; v.setUint32(full.length - 8, Math.floor(data.length / 536870912)); v.setUint32(full.length - 4, data.length << 3);
+            for (let p = 0; p < full.length; p += 64) {
+              for (let i = 0; i < 16; i++) W[i] = v.getInt32(p + i * 4);
+              for (let i = 16; i < 64; i++) {
+                const x = W[i - 15], y = W[i - 2];
+                W[i] = (W[i - 16] + W[i - 7] + ((x >>> 7 | x << 25) ^ (x >>> 18 | x << 14) ^ x >>> 3) + ((y >>> 17 | y << 15) ^ (y >>> 19 | y << 13) ^ y >>> 10)) | 0;
+              }
+              let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+              for (let i = 0; i < 64; i++) {
+                const t = (h + ((e >>> 6 | e << 26) ^ (e >>> 11 | e << 21) ^ (e >>> 25 | e << 7)) + (e & f ^ ~e & g) + K[i] + W[i]) | 0;
+                const u = (((a >>> 2 | a << 30) ^ (a >>> 13 | a << 19) ^ (a >>> 22 | a << 10)) + (a & b ^ a & c ^ b & c)) | 0;
+                h = g; g = f; f = e; e = (d + t) | 0; d = c; c = b; b = a; a = (t + u) | 0;
+              }
+              H[0] += a; H[1] += b; H[2] += c; H[3] += d; H[4] += e; H[5] += f; H[6] += g; H[7] += h;
+            }
+            const out = new Uint8Array(32), o = new DataView(out.buffer);
+            H.forEach((x, i) => o.setInt32(i * 4, x));
+            return out;
+          };
+        })();
+        """;
+
     private const int HashProbeBytes = 4 * 1024 * 1024;   // a production torrent piece
     private const int HashProbeRounds = 3;                // best-of, so one hiccup cannot set the number
 
@@ -82,25 +117,36 @@ public abstract partial class WebTorrentTestBase
             }
         }
 
+        // SHA-256 written in JavaScript over the same bytes: what this computer and browser do with such a loop right now.
+        // Both run on this one thread, so a slow or busy computer slows both.
+        JS.CallVoid("eval", JsSha256);
+        double plain = double.MaxValue;
+        for (var r = 0; r < HashProbeRounds; r++)
+        {
+            var sw = Stopwatch.StartNew();
+            using var h = JS.Call<Uint8Array, Uint8Array>("wtSha256", ua);
+            plain = Math.Min(plain, sw.Elapsed.TotalMilliseconds);
+            if (!h.ReadBytes().SequenceEqual(jsHash!)) throw new Exception("the JavaScript SHA-256 of this test is wrong, so its time says nothing");
+        }
+
         var mb = HashProbeBytes / 1048576.0;
+        var plainRate = mb / (plain / 1000.0);
         var netRate = mb / (net / 1000.0);
         var jsRate = mb / (js / 1000.0);
         var report = $"engine={engine.GetType().Name} {mb:F0}MB best-of-{HashProbeRounds} || "
                    + $".NET {net:F1} ms ({netRate:F0} MB/s) | SubtleCrypto {js:F1} ms ({jsRate:F0} MB/s) | "
-                   + $"ratio {(net > 0 && js > 0 ? net / js : 0):F0}x";
+                   + $"ratio {(net > 0 && js > 0 ? net / js : 0):F0}x | JavaScript {plain:F1} ms ({plainRate:F0} MB/s), .NET has {netRate / plainRate:P0} of it";
 
         // Both must agree on the ANSWER, or one of them is not hashing what it claims to and the rates
         // describe two different computations.
         if (netHash == null || jsHash == null || !netHash.SequenceEqual(jsHash))
             throw new Exception($"the two engines disagree on the hash - the rates are not comparable || {report}");
 
-        // A REGRESSION FLOOR, not the documented claim. Measured 68 MB/s published; 35 is half that, far
-        // enough below to survive normal variance and still catch a real collapse. Asserting the
-        // documented 200-400 MB/s would fail today - the doc is what is wrong, not the code - and a floor
-        // set at the measured value would flake.
-        if (AtHome && netRate < 35)       // measured on our own computer; a phone or somebody else's Mac has its own rate
+        // A REGRESSION FLOOR by the computer's own speed. Measured 2027-01-01: Chrome 23 % of the JavaScript, Safari 16 to 18 41 to 68 %.
+        // 11 % is half of the lowest. Until then it was 35 MB/s, half of what one fast PC does, and a slower or busy one failed without a fault.
+        if (netRate < plainRate * 0.11)
             throw new Exception(
-                $"browser piece hashing collapsed to {netRate:F1} MB/s (68 MB/s when this was written). "
+                $"browser piece hashing collapsed to {netRate:F1} MB/s, {netRate / plainRate:P0} of the same work in JavaScript (23 % or more when this was written). "
                 + $"A 4 MiB piece now costs {net:F0} ms and rescanning a 2.4 GB torrent ~{2400 / netRate:F0} s, "
                 + $"all of it blocking WASM. SubtleCrypto did the same work at {jsRate:F0} MB/s in the same "
                 + $"run. If this fires under `dotnet run` rather than PMT, suspect the build first || {report}");

@@ -202,6 +202,7 @@ public class ProjectTest
                 {
                     stateMessage = "Success";
                 }
+                else if (stateMessage.Trim() != "Success") Console.WriteLine($"  [Result] {stateMessage.Trim()}");   // what the test measured
             }
         }
         catch (Exception ex)

@@ -11,7 +11,7 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<!-- A published app keeps only what it uses of this library. Sets IsTrimmable and turns on the trim and AOT warnings. -->
 		<IsAotCompatible>true</IsAotCompatible>
-		<Version>4.2.35-local.1</Version>
+		<Version>4.2.35</Version>
 		<PackageReleaseNotes>v4.2.35: a web seed that fails is no longer asked again without a pause, and sends no more than needed; torrent video plays in Safari 16 and 17; a failed first connection is made up for within seconds (SpawnDev.RTC 2.5.32). Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>

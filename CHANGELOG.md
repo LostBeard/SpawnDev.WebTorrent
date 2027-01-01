@@ -1,6 +1,6 @@
 # Changelog
 
-## 4.2.35 (not released)
+## 4.2.35 (2027-01-01)
 
 SpawnDev.RTC 2.5.31 -> 2.5.32.
 

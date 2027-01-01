@@ -11,7 +11,7 @@
 		<AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 		<!-- A published app keeps only what it uses of this library. Sets IsTrimmable and turns on the trim and AOT warnings. -->
 		<IsAotCompatible>true</IsAotCompatible>
-		<Version>4.2.33</Version>
+		<Version>4.2.34-local.1</Version>
 		<PackageReleaseNotes>v4.2.33: web seeds behind a redirect work in Safari, peers connect faster and more reliably, and torrents are offered again after their tracker was away (SpawnDev.RTC 2.5.30). Full history: CHANGELOG.md.</PackageReleaseNotes>
 		<GeneratePackageOnBuild>True</GeneratePackageOnBuild>
 		<GenerateDocumentationFile>true</GenerateDocumentationFile>

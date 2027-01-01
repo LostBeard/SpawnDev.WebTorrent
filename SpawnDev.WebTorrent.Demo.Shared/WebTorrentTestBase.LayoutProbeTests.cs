@@ -70,7 +70,8 @@ public abstract partial class WebTorrentTestBase
         // probe. If it ever vanishes, the probe has stopped measuring what it claims and every conclusion
         // drawn from it is void - including the ones recorded above.
         var many = results[0];
-        if (many.FileBlobOpenMs <= 0 || many.PieceBlobOpenMs <= 0)
+        // Opening the one file once can read 0: Safari's clock counts whole milliseconds. 1024 openings cannot.
+        if (many.PieceBlobOpenMs <= 0)
             throw new Exception($"probe recorded no Blob open cost at all || {Report()}");
         if (many.PieceBlobOpenMs <= many.FileBlobOpenMs * 10)
             throw new Exception(

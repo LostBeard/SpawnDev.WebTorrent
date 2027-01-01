@@ -109,11 +109,11 @@ public class Discovery : IAsyncDisposable
         // One for all trackers: it limits the connections to a peer found through several.
         var gate = new PeerConnectGate(Convert.ToHexString(peerId).ToLowerInvariant(), id => IsConnectedToPeer?.Invoke(id) ?? false);
 
-        Console.WriteLine($"[Discovery] Creating for {InfoHashHex}, {announceUrls.Length} trackers");
+        if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[Discovery] Creating for {InfoHashHex}, {announceUrls.Length} trackers");
         foreach (var url in announceUrls)
         {
             if (string.IsNullOrWhiteSpace(url)) continue;
-            Console.WriteLine($"[Discovery] Tracker: {url}");
+            if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[Discovery] Tracker: {url}");
 
             if (url.StartsWith("wss://") || url.StartsWith("ws://"))
             {

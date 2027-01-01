@@ -203,7 +203,7 @@ public class RtcPeer : SimplePeer
             // value at IsTransportDead time would miss the synthesised transition.
             _lastObservedPcState = state;
 
-            if (WebTorrentClient.VerboseLogging || (state == "failed" || state == "closed"))
+            if (WebTorrentClient.VerboseLogging)
                 Console.WriteLine($"[RtcPeer][PC-DIAG] state={state} dcReady={_dc?.ReadyState ?? "null"} channelName={ChannelName}");
 
             if (state == "disconnected")
@@ -292,17 +292,14 @@ public class RtcPeer : SimplePeer
 
         channel.OnClose += () =>
         {
-            // Always emit on close - this is a terminal signal worth capturing in
-            // production logs to diagnose mid-dispatch peer disconnects (data
-            // channel closes are the most common cause).
-            Console.WriteLine($"[RtcPeer][CH-CLOSE-DIAG] label={channel.Label} bufferedAmount={channel.BufferedAmount} channelName={ChannelName}");
+            if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[RtcPeer][CH-CLOSE-DIAG] label={channel.Label} bufferedAmount={channel.BufferedAmount} channelName={ChannelName}");
             EmitDisconnect();
             EmitClose();
         };
 
         channel.OnError += err =>
         {
-            Console.WriteLine($"[RtcPeer][CH-ERROR-DIAG] err={err} channelName={ChannelName}");
+            if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[RtcPeer][CH-ERROR-DIAG] err={err} channelName={ChannelName}");
             EmitError(new Exception(err));
         };
 
@@ -545,7 +542,7 @@ public class RtcPeer : SimplePeer
             // (Peer.SendRaw) can Destroy the wire and let the dispatcher retry.
             if ((DateTime.UtcNow - sendStart).TotalSeconds >= 120)
             {
-                Console.WriteLine($"[RtcPeer][BACKPRESSURE-STALL] BufferedAmount={_dc.BufferedAmount} MaxBuffered={_sendQueueLimit} elapsed={((DateTime.UtcNow - sendStart).TotalSeconds):F1}s ReadyState={_dc.ReadyState} dataLen={data.Length}");
+                if (WebTorrentClient.VerboseLogging) Console.WriteLine($"[RtcPeer][BACKPRESSURE-STALL] BufferedAmount={_dc.BufferedAmount} MaxBuffered={_sendQueueLimit} elapsed={((DateTime.UtcNow - sendStart).TotalSeconds):F1}s ReadyState={_dc.ReadyState} dataLen={data.Length}");
                 throw new TimeoutException(
                     $"SCTP backpressure stall: BufferedAmount={_dc.BufferedAmount} stayed above {_sendQueueLimit} for 120s.");
             }

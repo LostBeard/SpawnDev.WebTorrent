@@ -35,4 +35,4 @@ or before that may be missing: add them when they turn up. Technical plans are i
 
 ## Open, found by us
 
-- Desktop programs get `[RtcPeer][PC-DIAG]`, `[RtcPeer][CH-CLOSE-DIAG]` and `[Discovery]` lines on the console without asking for them; only with `VerboseLogging`.
+- A download in a browser may be slow while the page is hidden. Twice on 2027-01-01 a 644 MB model took minutes in Safari 27 instead of 6.5 s: 12.9 MB/s, and the page's timers fired exactly once a second from the start, which browsers do to hidden pages; no request was stuck. .NET in a page needs a timer for every step of its thread pool. Not proven: the page's visibility was only recorded in 14 fast runs (visible). To do: measure with a page that is really hidden, also in Chrome, which goes down to once a minute after five minutes; then steps without timers (MessageChannel), or the download in a worker.

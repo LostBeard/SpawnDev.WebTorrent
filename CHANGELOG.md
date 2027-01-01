@@ -15,6 +15,7 @@ SpawnDev.RTC 2.5.31 -> 2.5.32.
 - **Fix: one wrong piece from a web seed could stop a download for good,** because the same bytes were taken again from what was read ahead.
 - **Fix: with a web seed the page stood still most of the time in Safari 16 and 17,** and a jump in a video took longer than 30 s. The search for the next piece went through the whole torrent
   thousands of times although the web seed had all its requests open.
+- **Fix: lines on the console that nobody asked for** (`[RtcPeer]`, `[Discovery]`). They come with `VerboseLogging` only.
 - **Fix: when the first connection to a peer failed, nothing tried again before the tracker's next regular announce,** up to two minutes later with our hub. Now the client asks the tracker again
   after about 8, 16 and 30 s, as long as a peer was tried and not reached, or the tracker counts others and none was heard of.
 

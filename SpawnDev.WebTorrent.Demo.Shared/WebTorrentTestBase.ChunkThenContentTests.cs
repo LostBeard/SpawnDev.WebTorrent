@@ -228,7 +228,7 @@ public abstract partial class WebTorrentTestBase
     /// <summary>Safari: there the store refuses to write content files with createWritable, see ChunkThenContent_CloseLeavesCopies_NothingIsUnpacked.</summary>
     private async Task<bool> CreateWritableLeavesCopiesAsync()
     {
-        var fs = Client.AsyncFileSystem as SpawnDev.AsyncFileSystem.BrowserWASM.IAsyncBrowserFileSystem ?? throw new UnsupportedTestException("no AsyncFileSystem on the shared client");
+        var fs = Client.AsyncFileSystem as SpawnDev.AsyncFileSystem.IAsyncBrowserFileSystem ?? throw new UnsupportedTestException("no AsyncFileSystem on the shared client");
         await fs.CreateDirectory("webtorrent-files");
         using var dir = await fs.GetDirectoryHandle("webtorrent-files") ?? throw new Exception("the folder is not there");
         return OPFSFileWriter.UsesWorkerFor(dir);

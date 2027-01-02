@@ -14,8 +14,8 @@
 		     standalone SpawnDev.WebTorrent checkout without the sibling RTC repo. -->
 		<!-- The hub alone runs on a newer SpawnDev.RTC than the libraries of this repo name (Directory.Packages.props):
 		     remove both overrides when those are raised. -->
-		<PackageReference Include="SpawnDev.RTC.Server" VersionOverride="2.5.33-local.2" />
-		<PackageReference Include="SpawnDev.RTC" VersionOverride="2.5.33-local.2" />
+		<PackageReference Include="SpawnDev.RTC.Server" VersionOverride="2.5.33" />
+		<PackageReference Include="SpawnDev.RTC" VersionOverride="2.5.33" />
 	</ItemGroup>
 
 </Project>
